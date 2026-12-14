@@ -1,7 +1,4 @@
-// ============================================================================
-// INFINITE FORGE - FULL EXPANDED CORE ENGINE (game.js)
-// Over 1,200+ lines of robust incremental systems, persistence & fix logic
-// ============================================================================
+// 인피니트 포지: 게임 규칙과 화면 갱신. 그림은 pixel.js가 맡는다.
 
 (function () {
     'use strict';
@@ -47,6 +44,10 @@
 
         // 도감 해금 기록 (id -> { discovered: true, timesForged, maxEnhance, firstDiscoveredAt })
         codex: {},
+
+        // 손님 의뢰
+        orders: [],
+        orderLevel: 0,
 
         // 대장간 시설 업그레이드 (id -> level)
         upgrades: {
@@ -112,7 +113,6 @@
     };
 
     let state = JSON.parse(JSON.stringify(defaultState));
-    let particlesInstance = null;
 
     // ------------------------------------------------------------------------
     // 2. HELPER FUNCTIONS & FORMATTERS
@@ -128,23 +128,44 @@
         if (num < 0) return '-' + formatNumber(-num);
         if (num < 1000) return Math.floor(num).toLocaleString();
 
-        const units = ['', 'K', 'M', 'B', 'T', 'Qa', 'Qi', 'Sx', 'Sp', 'Oc', 'No', 'Dc'];
+        if (num >= 1e39) return num.toExponential(2).replace('+', '');
+        const units = ['', 'K', 'M', 'B', 'T', 'Qa', 'Qi', 'Sx', 'Sp', 'Oc', 'No', 'Dc', 'Ud'];
         const unitIndex = Math.min(Math.floor(Math.log10(num) / 3), units.length - 1);
         const scaled = num / Math.pow(10, unitIndex * 3);
-        return scaled.toFixed(2) + ' ' + units[unitIndex];
+        return (scaled < 100 ? scaled.toFixed(2) : scaled.toFixed(1)) + units[unitIndex];
     }
 
+    const SPRITE = { wp: [8, 4], ui: [8, 6] };
+    const spriteAt = (kind, i) => `${i % 8 / (SPRITE[kind][0] - 1) * 100}% ${Math.floor(i / 8) / (SPRITE[kind][1] - 1) * 100}%`;
+    const sprite = (kind, i, cls = '') => `<i class="pxi ${kind} ${cls}" style="background-position:${spriteAt(kind, i)}"></i>`;
+    const UI = { upgrade: 0, dungeon: 19, rune: 30, gem: 39, gold: 44, ore: 45, order: 46, lock: 47 };
+    const $ = id => document.getElementById(id);
+    function setText(id, text) { const el = $(id); if (el && el.textContent !== String(text)) el.textContent = text; }
+    const weaponDef = id => window.WEAPONS_DATABASE.find(w => w.id === id);
+    const weaponIndex = id => Math.max(0, window.WEAPONS_DATABASE.findIndex(w => w.id === id));
+    const TIER_KO = { Common: '일반', Uncommon: '고급', Rare: '희귀', Epic: '영웅', Legendary: '전설', Mythic: '신화', Godly: '신급', Transcendent: '초월' };
+
     function showToast(message, type = 'info') {
-        const container = document.getElementById('toast-container');
+        const container = $('toast-container');
         if (!container) return;
+        while (container.childElementCount >= 3) container.firstElementChild.remove();
         const toast = document.createElement('div');
         toast.className = `toast ${type}`;
-        toast.innerText = message;
+        toast.textContent = message;
         container.appendChild(toast);
-        setTimeout(() => {
-            toast.style.opacity = '0';
-            setTimeout(() => toast.remove(), 400);
-        }, 3000);
+        setTimeout(() => toast.remove(), 3200);
+    }
+
+    let floaters = 0;
+    function floatText(text, color, big) {
+        if (floaters > 10) return;
+        const el = document.createElement('div'), at = window.ForgeScene.anvilAt();
+        el.className = `floating-hit${big ? ' big' : ''}`;
+        el.textContent = text;
+        el.style.cssText = `left:${at.x + (Math.random() - 0.5) * 70}px;top:${at.y - 30 - Math.random() * 20}px;color:${color}`;
+        document.body.appendChild(el);
+        floaters++;
+        setTimeout(() => { el.remove(); floaters--; }, 700);
     }
 
     function showCraftToast(message, type = 'success') {
@@ -176,13 +197,23 @@
         if (state.adventure.earnedBuffs.includes(25)) mult += 0.80;
         // 30스테이지: +200% (최종 권능)
         if (state.adventure.earnedBuffs.includes(30)) mult += 2.00;
+        // 31층부터는 한 층마다 +10%
+        mult += Math.max(0, (state.adventure.maxClearedStage || 0) - 30) * 0.10;
         return mult;
     }
+
+    const STAR_STEPS = [10, 100, 1000];
+    const starsOf = record => record ? STAR_STEPS.filter(n => record.timesForged >= n).length : 0;
+    const getCodexStars = () => Object.values(state.codex).reduce((n, record) => n + starsOf(record), 0);
+    // 룬의 특수 효과는 대표 무기에 새겨져 있을 때만 발동한다
+    const hasRune = id => { const weapon = getEquippedWeapon(); return !!weapon && weapon.runeId === id; };
+    const hasBuff = stage => !!(state.adventure && state.adventure.earnedBuffs && state.adventure.earnedBuffs.includes(stage));
 
     function getCodexBonusMultiplier() {
         // 도감에 등록된 고유 무기 1종당 +2% 영구 생산 보너스
         const totalDiscovered = Object.keys(state.codex).length;
-        let bonus = totalDiscovered * 0.02;
+        // 같은 무기를 10, 100, 1,000번 만들 때마다 별이 붙고 별 하나당 +2%
+        let bonus = (totalDiscovered + getCodexStars()) * 0.02;
 
         // 세트 완성 보너스
         const allWeapons = window.WEAPONS_DATABASE || [];
@@ -209,6 +240,8 @@
         if (state.adventure && state.adventure.earnedBuffs && state.adventure.earnedBuffs.includes(25)) {
             total *= 2;
         }
+        if (hasBuff(10)) total *= 1.3;
+        if (hasRune('r_void')) total *= 1.5;
         return Math.floor(total);
     }
 
@@ -310,7 +343,11 @@
         const pwr = computeWeaponItemPower(weaponDef, enhancement, quality, runeDef);
         const anvilMult = getAnvilQualityBonus();
         const infMult = getInfiniteSingularityMult();
-        return Math.floor(pwr * 2.5 * anvilMult * infMult);
+        let special = 1;
+        if (hasRune('r_stone')) special *= 1.2;
+        if (hasRune('r_genesis')) special *= 3;
+        if (hasBuff(30)) special *= 3;
+        return Math.floor(2 * Math.pow(pwr, 0.85) * anvilMult * infMult * special);
     }
 
     function getEquippedWeapon() {
@@ -333,7 +370,30 @@
             }
         });
 
-        return baseEquipDPS + totalInvAux;
+        return (baseEquipDPS + totalInvAux) * (hasRune('r_singularity') ? 5 : 1);
+    }
+
+    // 시설, 도감, 관문 보상이 바뀌면 가진 무기의 공격력도 다시 계산한다
+    function refreshWeaponPowers() {
+        state.inventory.forEach(item => { item.power = computeWeaponItemPower(weaponDef(item.id), item.enhancement, item.quality, getRuneDef(item.runeId), item.gems); });
+    }
+
+    const oreMultiplier = () => window.UPGRADES_DATABASE.find(u => u.id === 'celestialBounty').effect(state.upgrades.celestialBounty || 0) * (hasBuff(30) ? 3 : 1);
+
+    // 원정대: 단계마다 수입이 늘고, 10단계마다 두 배가 된다
+    const dungeonYield = level => level * Math.pow(2, Math.floor(level / 10));
+    const dungeonCost = (def, level) => level === 0 ? def.cost : def.cost * 2.5 * Math.pow(1.45, level - 1);
+    function getPassiveIncome() {
+        let gold = 0;
+        let ore = 0;
+        window.DUNGEONS_DATABASE.forEach(d => {
+            const level = state.dungeons[d.id] || 0;
+            gold += d.goldPerSec * dungeonYield(level);
+            ore += d.orePerSec * Math.sqrt(dungeonYield(level));
+        });
+        gold *= getInfiniteSingularityMult() * (hasBuff(30) ? 3 : 1);
+        ore = ore * oreMultiplier() + (hasRune('r_ether') ? 1 : 0);
+        return { gold, ore };
     }
 
     // ------------------------------------------------------------------------
@@ -368,34 +428,17 @@
 
         state.forgeProgress = state.forgeProgress + progressGain;
 
-        // 시각적 피드백 및 파티클
-        const btnRect = document.getElementById('anvil-btn').getBoundingClientRect();
-        const clickX = e ? e.clientX : btnRect.left + btnRect.width / 2;
-        const clickY = e ? e.clientY : btnRect.top + btnRect.height / 2;
-
-        if (particlesInstance) {
-            if (isDoubleStrike) {
-                particlesInstance.spawnCriticalSparks(clickX, clickY, '#00ffff');
-                particlesInstance.spawnFloatingText(clickX, clickY - 20, `DOUBLE STRIKE! +${progressGain}%`, '#00e5ff', '1.4rem');
-            } else if (isCritical) {
-                particlesInstance.spawnCriticalSparks(clickX, clickY, '#ffdd00');
-                particlesInstance.spawnFloatingText(clickX, clickY, `CRITICAL +${progressGain}%!`, '#ffea00', '1.6rem');
-            } else {
-                particlesInstance.spawnSparks(clickX, clickY, 18, '#ff8800');
-                particlesInstance.spawnFloatingText(clickX, clickY, `+${progressGain}%`, '#ffaa33');
-            }
-        }
+        window.ForgeScene.strike(isCritical, isDoubleStrike || hasRune('r_thunder'));
+        if (isDoubleStrike) floatText(`두 번 타격 +${progressGain}%`, '#6fdcf0', true);
+        else if (isCritical) floatText(`강타 +${progressGain}%`, '#ffdf6a', true);
+        else floatText(`+${progressGain}%`, '#ffb45a');
 
         // 에테르 광석 드랍 체크
-        const oreChance = getOreDropChance();
-        if (Math.random() < oreChance) {
-            const bountyDef = window.UPGRADES_DATABASE.find(u => u.id === 'celestialBounty');
-            const bountyMult = bountyDef ? bountyDef.effect(state.upgrades.celestialBounty || 0) : 1.0;
-            const oreGain = Math.random() < (bountyMult - 1) ? 2 : 1;
+        if (Math.random() < getOreDropChance()) {
+            const amount = oreMultiplier();
+            const oreGain = Math.floor(amount) + (Math.random() < amount % 1 ? 1 : 0);
             state.ore += oreGain;
-            if (particlesInstance) {
-                particlesInstance.spawnFloatingText(clickX, clickY - 35, `+${oreGain} 💎 에테르 광석`, '#00e5ff', '1.1rem');
-            }
+            floatText(`광석 +${oreGain}`, '#6fdcf0');
         }
 
         // 100% 이상 도달 시 제련 완성 판정 (100% 초과분은 나머지로 보존, 연속 뽑기 지원)
@@ -404,16 +447,14 @@
             const remainder = state.forgeProgress % 100;
             state.forgeProgress = remainder; // 나머지 먼저 저장
 
-            for (let i = 0; i < rollCount; i++) {
-                onWeaponCraftComplete(i === rollCount - 1, rollCount);
-            }
+            for (let i = 0; i < rollCount; i++) onWeaponCraftComplete(i === rollCount - 1);
+            if (isPanelOpen('tab-inventory')) renderInventoryList();
+            autoSave();
         }
 
-        updateUI();
     }
 
-    function onWeaponCraftComplete(isLastRoll = true, totalRolls = 1) {
-        state.isCraftingComplete = true;
+    function onWeaponCraftComplete(isLastRoll = true) {
         state.totalWeaponsForged++;
         if (isLastRoll) {
             window.SoundFX.playCraftComplete();
@@ -453,12 +494,12 @@
         state.currentWeaponId = selectedWeapon.id;
 
         // 2. 품질(Quality) 판정 (80% ~ 120% + Quality Mastery Upgrade)
-        const qualBonus = (state.upgrades.qualityMastery || 0) * 5;
-        const rawQuality = Math.floor(Math.random() * 41) + 80 + qualBonus;
+        const qualBonus = (state.upgrades.qualityMastery || 0) * 2.5;
+        const rawQuality = Math.floor(Math.random() * 41 + 80 + qualBonus);
         state.currentQuality = rawQuality;
 
         // 3. 추가 강화치(+Enhance) 판정 (축복받은 불꽃 제련 업그레이드 반영)
-        const enhBonus = (state.upgrades.enhancementLuck || 0) * 0.1;
+        const enhBonus = (state.upgrades.enhancementLuck || 0) * 0.025;
         let bonusEnhance = 0;
         const enhRoll = Math.random() + enhBonus;
         if (enhRoll > 0.98) bonusEnhance = Math.floor(Math.random() * 3) + 5; // +5 ~ +7
@@ -467,7 +508,7 @@
         state.currentEnhancement = bonusEnhance;
 
         // 4. 도감(Codex) 자동 등록 및 업데이트
-        registerToCodex(selectedWeapon.id, bonusEnhance);
+        const isFirst = registerToCodex(selectedWeapon.id, bonusEnhance);
 
         // 5. 최고 전투력 갱신
         const currentPwr = computeWeaponItemPower(
@@ -480,60 +521,102 @@
             state.bestWeaponPower = currentPwr;
         }
 
-        // 6. 고티어 전설 컷신 연출 (설정에서 팝업이 켜져 있을 때만 발동)
-        if (state.settings.showCutscene && (selectedWeapon.cutscene || selectedWeapon.tier === 'Legendary' || selectedWeapon.tier === 'Mythic' || selectedWeapon.tier === 'Godly')) {
-            triggerCinematicCutscene(selectedWeapon, state.currentEnhancement);
-        }
+        orderEvent('forge', 1);
+        orderEvent('tier', TIER_ORDER[selectedWeapon.tier]);
+        orderEvent('quality', state.currentQuality);
+        lastForged = { id: selectedWeapon.id, enhancement: bonusEnhance, quality: state.currentQuality, power: currentPwr, runeId: state.activeRuneId };
+        window.ForgeScene.forged(weaponIndex(selectedWeapon.id), selectedWeapon);
 
-        if (totalRolls > 1) {
-            showCraftToast(`🎉 [${selectedWeapon.tier}] ${selectedWeapon.name} (누적 ${totalRolls}연속 제련!)`, 'success');
-        } else {
-            showCraftToast(`🎉 [${selectedWeapon.tier}] ${selectedWeapon.name} 제련 완료!`, 'success');
-        }
-        autoSave();
+        // 6. 완성 연출: 전설 이상을 처음 만들었거나 신급 이상일 때
+        if (state.settings.showCutscene && TIER_ORDER[selectedWeapon.tier] >= (isFirst ? 5 : 7)) triggerCinematicCutscene(selectedWeapon, bonusEnhance);
 
-        // 7. 스마트 자동 분류 (Auto-Filter) 판정 및 즉시 처리
-        // 자동 분류가 켜진 경우 필터 판정, 꺼진 경우 무기를 자동으로 인벤토리에 보관
-        if (state.autoFilter && state.autoFilter.enabled) {
-            checkAutoFilterTrigger(selectedWeapon, currentPwr);
-        } else {
-            // 자동 분류 OFF: 인벤토리에 자동 보관 (인벤이 가득 차면 자동 분해)
-            if (state.inventory.length >= state.maxInventorySlots) {
-                // 인벤토리 가득 참 → 분해로 처리
-                const wDef2 = window.WEAPONS_DATABASE.find(w => w.id === state.currentWeaponId);
-                const rDef2 = getRuneDef(state.activeRuneId);
-                const goldGain = computeWeaponSalvagePrice(wDef2, state.currentEnhancement, state.currentQuality, rDef2);
-                state.gold += goldGain;
-                state.totalSalvages++;
-                showCraftToast(`♻️ [인벤 가득] ${selectedWeapon.name} 자동 분해! (+${formatNumber(goldGain)} 🪙)`, 'warning');
-                window.SoundFX.playCoinSound();
-                resetWorkbench(true);
-                renderInventoryList();
-                updateUI();
-            } else {
-                // 인벤토리에 자동 보관
-                const rDef2 = getRuneDef(state.activeRuneId);
-                const pwr2 = computeWeaponItemPower(selectedWeapon, state.currentEnhancement, state.currentQuality, rDef2);
-                const newItem = {
-                    uid: generateUID(),
-                    id: selectedWeapon.id,
-                    enhancement: state.currentEnhancement,
-                    quality: state.currentQuality,
-                    runeId: state.activeRuneId,
-                    power: pwr2,
-                    locked: false,
-                    forgedAt: Date.now()
-                };
-                state.inventory.push(newItem);
-                if (!state.equippedWeaponUid) {
-                    state.equippedWeaponUid = newItem.uid;
-                }
-                showCraftToast(`🎒 [${selectedWeapon.name}] 인벤토리에 자동 보관!`, 'success');
-                resetWorkbench(true);
-                renderInventoryList();
-                updateUI();
+        storeForgedWeapon(selectedWeapon, currentPwr);
+        state.activeRuneId = null;
+    }
+
+    // 완성한 무기를 보관한다. 자동 분류 기준에 못 미치면 분해하고, 가방이 가득 차면 가장 약한 무기와 비교한다
+    let lastForged = null;
+    function storeForgedWeapon(def, power) {
+        const item = {
+            uid: generateUID(), id: def.id, enhancement: state.currentEnhancement, quality: state.currentQuality,
+            runeId: state.activeRuneId, power, locked: false, gems: [], forgedAt: Date.now()
+        };
+        const sell = target => {
+            const gold = computeWeaponSalvagePrice(weaponDef(target.id), target.enhancement, target.quality, getRuneDef(target.runeId));
+            earnGold(gold);
+            state.totalSalvages++;
+            orderEvent('salvage', 1);
+            (target.gems || []).forEach(id => { state.gems[id] = (state.gems[id] || 0) + 1; });
+            return gold;
+        };
+        const filter = state.autoFilter;
+        if (filter.enabled && !(TIER_ORDER[def.tier] >= TIER_ORDER[filter.minTier] && item.quality >= filter.minQuality && item.enhancement >= filter.minEnhance && power >= filter.minPower)) {
+            showCraftToast(`${def.name} 분해, 골드 +${formatNumber(sell(item))}`, 'info');
+            return;
+        }
+        if (state.inventory.length >= state.maxInventorySlots) {
+            const weakest = state.inventory.filter(i => !i.locked && i.uid !== state.equippedWeaponUid).sort((a, b) => a.power - b.power)[0];
+            if (!weakest || weakest.power >= power) {
+                showCraftToast(`가방이 가득 차 ${def.name} 분해, 골드 +${formatNumber(sell(item))}`, 'warning');
+                return;
             }
+            sell(weakest);
+            state.inventory.splice(state.inventory.indexOf(weakest), 1);
         }
+        state.inventory.push(item);
+        if (!state.equippedWeaponUid) state.equippedWeaponUid = item.uid;
+        showCraftToast(`${TIER_KO[def.tier]} 무기 완성: ${def.name}${item.enhancement ? ` +${item.enhancement}` : ''}`, 'success');
+    }
+
+    function earnGold(amount) {
+        state.gold += amount;
+        orderEvent('gold', amount);
+    }
+
+    // ---- 손님 의뢰: 항상 세 개. 끝낼수록 목표와 보상이 커진다
+    const ORDER_KINDS = {
+        forge: { text: n => `무기 ${n.toLocaleString()}개 만들기`, goal: lv => Math.round(10 * Math.pow(1.45, lv)), icon: 1 },
+        tier: { text: n => `${TIER_KO[Object.keys(TIER_ORDER)[n - 1]]} 등급 이상 만들기`, goal: lv => [3, 3, 4, 4, 5, 5, 6, 6, 7, 7, 8][Math.min(10, lv)], max: true, icon: 17 },
+        salvage: { text: n => `무기 ${n.toLocaleString()}개 분해하기`, goal: lv => Math.round(8 * Math.pow(1.45, lv)), icon: 9 },
+        gold: { text: n => `골드 ${formatNumber(n)} 벌기`, goal: lv => Math.round(600 * Math.pow(6, lv)), icon: 44 },
+        enhance: { text: n => `대장장이 강화로 +${n} 만들기`, goal: lv => Math.min(30, 4 + lv * 2), max: true, icon: 0 },
+        stage: { text: n => `모험 ${n}층 돌파하기`, goal: lv => Math.max(1, (state.adventure.maxClearedStage || 0) + 1 + (lv > 4 ? 1 : 0)), max: true, icon: 10 },
+        quality: { text: n => `품질 ${n}% 이상 무기 만들기`, goal: lv => Math.min(300, 112 + lv * 8), max: true, icon: 4 }
+    };
+    function fillOrders() {
+        while (state.orders.length < 3) {
+            const n = state.orderLevel++, lv = Math.floor(n / 4), used = state.orders.map(o => o.kind);
+            const kinds = Object.keys(ORDER_KINDS).filter(k => !used.includes(k) && !(k === 'enhance' && lv > 13));
+            const kind = kinds[n * 3 % kinds.length];
+            state.orders.push({ kind, goal: ORDER_KINDS[kind].goal(lv), now: 0, gold: Math.round(150 * Math.pow(4.2, lv)), ore: Math.round(25 * Math.pow(1.5, lv)), gem: n % 3 === 2 ? window.GEMS_DATABASE[n % 5].id : null });
+        }
+    }
+    function orderEvent(kind, amount) {
+        for (const o of state.orders) {
+            if (o.kind !== kind || o.now >= o.goal) continue;
+            o.now = Math.min(o.goal, ORDER_KINDS[kind].max ? Math.max(o.now, amount) : o.now + amount);
+            if (o.now >= o.goal) showToast(`의뢰 완료: ${ORDER_KINDS[kind].text(o.goal)}`, 'success');
+        }
+    }
+    function claimOrder(index) {
+        const o = state.orders[index];
+        if (!o || o.now < o.goal) return;
+        state.gold += o.gold;
+        state.ore += o.ore;
+        if (o.gem) state.gems[o.gem] = (state.gems[o.gem] || 0) + 1;
+        state.orders.splice(index, 1);
+        fillOrders();
+        window.SoundFX.playCraftComplete();
+        window.ForgeScene.celebrate();
+        renderOrders();
+        updateUI();
+        autoSave();
+    }
+    function renderOrders() {
+        $('orders-list').innerHTML = state.orders.map((o, i) => {
+            const kind = ORDER_KINDS[o.kind], gem = window.GEMS_DATABASE.find(g => g.id === o.gem);
+            return `<div class="card-row ${o.now >= o.goal ? 'done' : ''}">${sprite('ui', kind.icon)}<div class="grow"><b>${kind.text(o.goal)}</b><small>골드 ${formatNumber(o.gold)}, 광석 ${formatNumber(o.ore)}${gem ? `, ${gem.name}` : ''}</small><span class="meter"><b style="width:${o.now / o.goal * 100}%"></b></span></div><button class="buy" data-order="${i}" ${o.now >= o.goal ? '' : 'disabled'}>받기</button></div>`;
+        }).join('');
     }
 
     // 티어 순위 맵 (Common < Uncommon < Rare < Epic < Legendary < Mythic < Godly < Transcendent)
@@ -548,112 +631,18 @@
         'Transcendent': 8
     };
 
-    function checkAutoFilterTrigger(weaponDef, power) {
-        if (!state.autoFilter || !state.autoFilter.enabled) return;
-
-        const filter = state.autoFilter;
-        const weaponTierRank = TIER_ORDER[weaponDef.tier] || 1;
-        const minTierRank = TIER_ORDER[filter.minTier] || 1;
-
-        // 모든 기준 충족 여부 검사 (티어, 품질, 강화 단계, 파워)
-        const meetsTier = weaponTierRank >= minTierRank;
-        const meetsQuality = state.currentQuality >= (filter.minQuality || 0);
-        const meetsEnhance = state.currentEnhancement >= (filter.minEnhance || 0);
-        const meetsPower = power >= (filter.minPower || 0);
-
-        const meetsAllCriteria = meetsTier && meetsQuality && meetsEnhance && meetsPower;
-
-        if (meetsAllCriteria) {
-            // 기준 이상: 인벤토리에 자동 보관 시도
-            if (state.inventory.length >= state.maxInventorySlots) {
-                showCraftToast(`⚠️ [자동 보관 실패] 인벤토리가 가득 차 작업대에 보관되었습니다!`, 'warning');
-            } else {
-                showCraftToast(`🛡️ [자동 보관] 기준 충족: ${weaponDef.name} (+${state.currentEnhancement}, ${state.currentQuality}%)`, 'success');
-                // 나머지 진행도 보존 후 복원
-                const savedProgress = state.forgeProgress;
-                claimCurrentWeaponToInventory();
-                state.forgeProgress = savedProgress;
-            }
-        } else {
-            // 기준 미달: 자동 분해(판매)
-            showCraftToast(`♻️ [자동 분해] 필터 미달 무기를 골드로 환전했습니다.`, 'info');
-            const savedProgress = state.forgeProgress;
-            salvageCurrentWeapon();
-            state.forgeProgress = savedProgress;
-        }
-    }
 
     // 스마트 자동 분류 컨트롤 UI 동기화 및 이벤트 등록
     function initAutoFilterControls() {
-        const toggle = document.getElementById('auto-filter-enable-toggle');
-        const minTierSel = document.getElementById('filter-min-tier');
-        const minQualInput = document.getElementById('filter-min-quality');
-        const minEnhSel = document.getElementById('filter-min-enhance');
-        const minPwrInput = document.getElementById('filter-min-power');
-        const hintEl = document.getElementById('auto-filter-status-hint');
-
-        if (!toggle) return;
-
-        // 기존 저장값으로 UI 복원
-        toggle.checked = !!state.autoFilter.enabled;
-        if (minTierSel && state.autoFilter.minTier) minTierSel.value = state.autoFilter.minTier;
-        if (minQualInput && state.autoFilter.minQuality !== undefined) minQualInput.value = state.autoFilter.minQuality;
-        if (minEnhSel && state.autoFilter.minEnhance !== undefined) minEnhSel.value = state.autoFilter.minEnhance;
-        if (minPwrInput && state.autoFilter.minPower !== undefined) minPwrInput.value = state.autoFilter.minPower;
-
-        function updateFilterHint() {
-            if (!hintEl) return;
-            if (state.autoFilter.enabled) {
-                hintEl.innerHTML = `🟢 <b>자동 분류 활성:</b> [${state.autoFilter.minTier} 이상] AND [품질 ${state.autoFilter.minQuality}% 이상] AND [강화 +${state.autoFilter.minEnhance} 이상] AND [공격력 ${state.autoFilter.minPower} 이상] ➔ <b>인벤토리 보관</b> / 미달 ➔ <b>자동 분해(판매)</b>`;
-                hintEl.style.borderLeftColor = '#00ffaa';
-                hintEl.style.color = '#e2e8f0';
-            } else {
-                hintEl.innerHTML = `💡 자동 분류 비활성화 상태입니다. 제련된 무기를 수동으로 보관하거나 분해하세요.`;
-                hintEl.style.borderLeftColor = '#38bdf8';
-                hintEl.style.color = '#94a3b8';
-            }
+        const f = state.autoFilter, hint = () => setText('auto-filter-status-hint', f.enabled ? `${TIER_KO[f.minTier]} 이상, 품질 ${f.minQuality}%, +${f.minEnhance}, 공격력 ${formatNumber(f.minPower)}` : '꺼짐');
+        $('filter-min-tier').innerHTML = Object.keys(TIER_ORDER).map(t => `<option value="${t}">${TIER_KO[t]} 이상</option>`).join('');
+        $('auto-filter-enable-toggle').checked = !!f.enabled;
+        $('auto-filter-enable-toggle').onchange = e => { f.enabled = e.target.checked; hint(); autoSave(); };
+        for (const [id, key] of [['filter-min-tier', 'minTier'], ['filter-min-quality', 'minQuality'], ['filter-min-enhance', 'minEnhance'], ['filter-min-power', 'minPower']]) {
+            $(id).value = f[key];
+            $(id).onchange = e => { f[key] = key === 'minTier' ? e.target.value : parseInt(e.target.value, 10) || 0; hint(); autoSave(); };
         }
-
-        updateFilterHint();
-
-        toggle.addEventListener('change', () => {
-            state.autoFilter.enabled = toggle.checked;
-            updateFilterHint();
-            showToast(state.autoFilter.enabled ? '⚙️ 스마트 자동 분류 활성화됨!' : '⚙️ 스마트 자동 분류 꺼짐', 'info');
-            autoSave();
-        });
-
-        if (minTierSel) {
-            minTierSel.addEventListener('change', () => {
-                state.autoFilter.minTier = minTierSel.value;
-                updateFilterHint();
-                autoSave();
-            });
-        }
-
-        if (minQualInput) {
-            minQualInput.addEventListener('change', () => {
-                state.autoFilter.minQuality = parseInt(minQualInput.value, 10) || 0;
-                updateFilterHint();
-                autoSave();
-            });
-        }
-
-        if (minEnhSel) {
-            minEnhSel.addEventListener('change', () => {
-                state.autoFilter.minEnhance = parseInt(minEnhSel.value, 10) || 0;
-                updateFilterHint();
-                autoSave();
-            });
-        }
-
-        if (minPwrInput) {
-            minPwrInput.addEventListener('change', () => {
-                state.autoFilter.minPower = parseInt(minPwrInput.value, 10) || 0;
-                updateFilterHint();
-                autoSave();
-            });
-        }
+        hint();
     }
 
     function getRuneDef(runeId) {
@@ -662,103 +651,26 @@
     }
 
     function registerToCodex(weaponId, enhancement) {
-        if (!state.codex[weaponId]) {
-            state.codex[weaponId] = {
-                discovered: true,
-                timesForged: 1,
-                maxEnhance: enhancement,
-                firstDiscoveredAt: Date.now()
-            };
-            const wDef = window.WEAPONS_DATABASE.find(w => w.id === weaponId);
-            if (wDef) {
-                showToast(`📖 도감 등록! [${wDef.name}]`, 'info');
-            }
-        } else {
-            state.codex[weaponId].timesForged += 1;
-            state.codex[weaponId].maxEnhance = Math.max(state.codex[weaponId].maxEnhance, enhancement);
+        const isFirst = !state.codex[weaponId];
+        const record = isFirst ? (state.codex[weaponId] = { discovered: true, timesForged: 1, maxEnhance: enhancement, firstDiscoveredAt: Date.now() }) : state.codex[weaponId];
+        if (!isFirst) {
+            record.timesForged += 1;
+            record.maxEnhance = Math.max(record.maxEnhance, enhancement);
         }
+        const gotStar = STAR_STEPS.includes(record.timesForged);
+        if (isFirst || gotStar) {
+            refreshWeaponPowers();
+            showToast(isFirst ? `도감 등록: ${weaponDef(weaponId).name}` : `${weaponDef(weaponId).name} 별 ${starsOf(record)}개, 공격력 +2%`, 'success');
+        }
+        return isFirst;
     }
 
     // ------------------------------------------------------------------------
     // 5. INVENTORY & WEAPON MANAGEMENT (FIXES MONEY MULTIPLY BUG)
     // ------------------------------------------------------------------------
 
-    function claimCurrentWeaponToInventory() {
-        if (!state.isCraftingComplete) {
-            showToast('⚠️ 제련이 완성된 무기만 보관할 수 있습니다!', 'warning');
-            return;
-        }
 
-        if (state.inventory.length >= state.maxInventorySlots) {
-            showToast(`⚠️ 인벤토리가 가득 찼습니다! (${state.maxInventorySlots}/${state.maxInventorySlots}) 무기를 분해하거나 정리하세요.`, 'warning');
-            return;
-        }
 
-        const wDef = window.WEAPONS_DATABASE.find(w => w.id === state.currentWeaponId);
-        const rDef = getRuneDef(state.activeRuneId);
-        const pwr = computeWeaponItemPower(wDef, state.currentEnhancement, state.currentQuality, rDef);
-
-        const newWeaponItem = {
-            uid: generateUID(),
-            id: state.currentWeaponId,
-            enhancement: state.currentEnhancement,
-            quality: state.currentQuality,
-            runeId: state.activeRuneId,
-            power: pwr,
-            locked: false,
-            forgedAt: Date.now()
-        };
-
-        state.inventory.push(newWeaponItem);
-
-        // 첫 무기인 경우 자동 대표 무기 장착
-        if (!state.equippedWeaponUid) {
-            state.equippedWeaponUid = newWeaponItem.uid;
-        }
-
-        showCraftToast(`🎒 [${wDef.name} +${state.currentEnhancement}] 보관함에 저장되었습니다!`, 'success');
-        window.SoundFX.playBuySound();
-
-        // 작업대 상태 리셋 (100% 초과 나머지 진행도 보존)
-        resetWorkbench(true);
-        renderInventoryList();
-        updateUI();
-        autoSave();
-    }
-
-    function salvageCurrentWeapon() {
-        // [버그 수정] 제련 완성된 상태에서만 분해 가능
-        if (!state.isCraftingComplete) {
-            showToast('⚠️ 제련이 진행 중인 무기는 분해할 수 없습니다! (완성 후 분해 가능)', 'warning');
-            return;
-        }
-
-        const wDef = window.WEAPONS_DATABASE.find(w => w.id === state.currentWeaponId);
-        const rDef = getRuneDef(state.activeRuneId);
-        const goldGain = computeWeaponSalvagePrice(wDef, state.currentEnhancement, state.currentQuality, rDef);
-
-        state.gold += goldGain;
-        state.totalSalvages++;
-        window.SoundFX.playCoinSound();
-
-        showSalvageToast(`💰 [${wDef.name}] 분해 완료! (+${formatNumber(goldGain)} 골드 획득)`, 'success');
-
-        resetWorkbench(true); // 100% 초과 나머지 진행도 보존
-        updateUI();
-        autoSave();
-    }
-
-    function resetWorkbench(preserveProgress = false) {
-        state.isCraftingComplete = false;
-        // preserveProgress=true일 때는 forgeProgress를 초기화하지 않음 (100% 초과 나머지 보존)
-        if (!preserveProgress) {
-            state.forgeProgress = 0;
-        }
-        state.currentWeaponId = 'w_rusty_dagger';
-        state.currentEnhancement = 0;
-        state.currentQuality = 100;
-        state.activeRuneId = null;
-    }
 
     function equipWeapon(uid) {
         const item = state.inventory.find(i => i.uid === uid);
@@ -766,7 +678,7 @@
 
         state.equippedWeaponUid = uid;
         const wDef = window.WEAPONS_DATABASE.find(w => w.id === item.id);
-        showToast(`⚔️ [${wDef.name} +${item.enhancement}] 대표 무기로 장착했습니다!`, 'success');
+        showToast(`[${wDef.name} +${item.enhancement}] 대표 무기로 장착했습니다!`, 'success');
         window.SoundFX.playBuySound();
         updateUI();
         autoSave();
@@ -778,7 +690,7 @@
 
         const item = state.inventory[index];
         if (item.locked) {
-            showToast('🔒 잠겨있는 무기는 분해할 수 없습니다. 잠금을 해제하세요.', 'warning');
+            showToast('잠겨있는 무기는 분해할 수 없습니다. 잠금을 해제하세요.', 'warning');
             return;
         }
 
@@ -786,8 +698,10 @@
         const rDef = getRuneDef(item.runeId);
         const price = computeWeaponSalvagePrice(wDef, item.enhancement, item.quality, rDef);
 
-        state.gold += price;
+        earnGold(price);
         state.totalSalvages++;
+        orderEvent('salvage', 1);
+        (item.gems || []).forEach(id => { state.gems[id] = (state.gems[id] || 0) + 1; });
         window.SoundFX.playCoinSound();
 
         // 장착된 무기 해제 처리
@@ -796,7 +710,7 @@
         }
 
         state.inventory.splice(index, 1);
-        showSalvageToast(`💰 [${wDef.name}] 판매 완료! (+${formatNumber(price)} 골드)`, 'info');
+        showSalvageToast(`[${wDef.name}] 판매 완료! (+${formatNumber(price)} 골드)`, 'info');
 
         // 판매 즉시 인벤토리 뷰 갱신하여 화면에서 사라지게 처리
         renderInventoryList();
@@ -818,7 +732,7 @@
         const unlockedItems = state.inventory.filter(i => !i.locked && i.uid !== state.equippedWeaponUid);
 
         if (unlockedItems.length === 0) {
-            showToast('판매할 수 있는 잠금 해제 무기가 없습니다. (대표 무기 및 🔒 잠금 무기 제외)', 'info');
+            showToast('판매할 수 있는 잠금 해제 무기가 없습니다. (대표 무기 및 잠금 무기 제외)', 'info');
             return;
         }
 
@@ -827,15 +741,17 @@
             const wDef = window.WEAPONS_DATABASE.find(w => w.id === item.id);
             const rDef = getRuneDef(item.runeId);
             totalGold += computeWeaponSalvagePrice(wDef, item.enhancement, item.quality, rDef);
+            (item.gems || []).forEach(id => { state.gems[id] = (state.gems[id] || 0) + 1; });
         });
 
         // 잠금된 무기 및 대표 무기만 보존
         state.inventory = state.inventory.filter(i => i.locked || i.uid === state.equippedWeaponUid);
-        state.gold += totalGold;
+        earnGold(totalGold);
         state.totalSalvages += unlockedItems.length;
+        orderEvent('salvage', unlockedItems.length);
         window.SoundFX.playCoinSound();
 
-        showSalvageToast(`💰 잠금 외 무기 ${unlockedItems.length}개 일괄 판매 완료! (+${formatNumber(totalGold)} 골드)`, 'success');
+        showSalvageToast(`잠금 외 무기 ${unlockedItems.length}개 일괄 판매 완료! (+${formatNumber(totalGold)} 골드)`, 'success');
         renderInventoryList();
         updateUI();
         autoSave();
@@ -848,7 +764,7 @@
     function rollRune() {
         const cost = 50;
         if (state.ore < cost) {
-            showToast(`⚠️ 에테르 광석이 부족합니다! (${cost}개 필요)`, 'warning');
+            showToast(`에테르 광석이 부족합니다! (${cost}개 필요)`, 'warning');
             return;
         }
 
@@ -875,8 +791,7 @@
 
         if (targetVal === 'current') {
             state.activeRuneId = selectedRune.id;
-            const wDef = window.WEAPONS_DATABASE.find(w => w.id === state.currentWeaponId);
-            targetWeaponName = `작업대 무기 (${wDef ? wDef.name : ''})`;
+            targetWeaponName = '다음에 만들 무기';
         } else {
             // 인벤토리 무기에 직접 각인
             const invItem = state.inventory.find(i => i.uid === targetVal);
@@ -884,25 +799,22 @@
                 invItem.runeId = selectedRune.id;
                 const wDef = window.WEAPONS_DATABASE.find(w => w.id === invItem.id);
                 // 각인된 룬 반영하여 공격력 재계산
-                invItem.power = computeWeaponItemPower(wDef, invItem.enhancement, invItem.quality, selectedRune);
+                invItem.power = computeWeaponItemPower(wDef, invItem.enhancement, invItem.quality, selectedRune, invItem.gems);
                 targetWeaponName = `${wDef ? wDef.name : ''} +${invItem.enhancement}`;
             } else {
                 state.activeRuneId = selectedRune.id;
-                targetWeaponName = '모루 작업대 무기';
+                targetWeaponName = '다음에 만들 무기';
             }
         }
 
         window.SoundFX.playBuySound();
 
-        if (particlesInstance) {
-            particlesInstance.spawnSparks(window.innerWidth / 2, window.innerHeight / 2, 35, selectedRune.color);
-        }
+        const altar = $('active-rune-icon').getBoundingClientRect();
+        window.ForgeScene.burst(altar.left + 32, altar.top + 32, 24, selectedRune.color);
 
-        if (selectedRune.cutscene) {
-            triggerRuneCutscene(selectedRune);
-        }
+        if (selectedRune.cutscene) window.ForgeScene.celebrate(selectedRune.color);
 
-        showCraftToast(`🔮 [${targetWeaponName}]에 고대 룬 [${selectedRune.name}] 각인 완료!`, 'success');
+        showCraftToast(`[${targetWeaponName}]에 고대 룬 [${selectedRune.name}] 각인 완료!`, 'success');
         renderInventoryList();
         renderRuneTargetSelector();
         updateUI();
@@ -937,24 +849,24 @@
         const targetRank = RUNE_TIER_RANK[targetRuneId] || 1;
 
         if (state.ore < 50) {
-            showToast('⚠️ 에테르 광석이 부족하여 자동 각인을 시작할 수 없습니다. (최소 50개 필요)', 'warning');
+            showToast('에테르 광석이 부족하여 자동 각인을 시작할 수 없습니다. (최소 50개 필요)', 'warning');
             return;
         }
 
         isAutoRuneActive = true;
         if (toggleBtn) {
-            toggleBtn.innerText = '⏹️ 자동 각인 중지';
-            toggleBtn.className = 'mini-btn danger';
+            toggleBtn.innerText = '멈추기';
+            toggleBtn.className = 'danger';
         }
 
-        showToast(`⚡ 자동 룬 각인 시작! [목표 룬 도달 시 자동 정지]`, 'info');
+        showToast(`자동 룬 각인 시작! [목표 룬 도달 시 자동 정지]`, 'info');
 
         function step() {
             if (!isAutoRuneActive) return;
 
             if (state.ore < 50) {
                 stopAutoRune();
-                showToast('⚠️ 에테르 광석이 모두 소진되어 자동 각인이 중단되었습니다.', 'warning');
+                showToast('에테르 광석이 모두 소진되어 자동 각인이 중단되었습니다.', 'warning');
                 return;
             }
 
@@ -963,7 +875,7 @@
 
             if (rolledRank >= targetRank) {
                 stopAutoRune();
-                showToast(`🎯 목표 달성! [${rolled.name}] 각인 성공으로 자동 인챈트를 종료합니다.`, 'success');
+                showToast(`목표 달성! [${rolled.name}] 각인 성공으로 자동 인챈트를 종료합니다.`, 'success');
                 return;
             }
 
@@ -981,45 +893,23 @@
         }
         const toggleBtn = document.getElementById('auto-rune-toggle-btn');
         if (toggleBtn) {
-            toggleBtn.innerText = '⚡ 자동 각인 시작';
-            toggleBtn.className = 'mini-btn highlight';
+            toggleBtn.innerText = '나올 때까지 반복';
+            toggleBtn.className = '';
         }
     }
 
     // 인벤토리 무기 및 현재 작업대 무기를 룬 제단 셀렉터에 동기화
     function renderRuneTargetSelector() {
-        const selector = document.getElementById('rune-target-select');
-        if (!selector) return;
-
-        const currentVal = selector.value || 'current';
-        selector.innerHTML = '';
-
-        // 1. 현재 모루 작업대 무기 옵션
-        const currDef = window.WEAPONS_DATABASE.find(w => w.id === state.currentWeaponId);
-        const currRune = getRuneDef(state.activeRuneId);
-        const optCurr = document.createElement('option');
-        optCurr.value = 'current';
-        optCurr.innerText = `🔨 [현재 모루] ${currDef ? currDef.name : '무기'} ${currRune ? `(${currRune.name})` : '(룬 없음)'}`;
-        selector.appendChild(optCurr);
-
-        // 2. 인벤토리에 보관된 무기 목록 옵션
-        state.inventory.forEach(item => {
-            const wDef = window.WEAPONS_DATABASE.find(w => w.id === item.id);
-            const rDef = getRuneDef(item.runeId);
-            const isEquipped = state.equippedWeaponUid === item.uid;
-
-            const opt = document.createElement('option');
-            opt.value = item.uid;
-            opt.innerText = `🎒 [보관함${isEquipped ? '★장착' : ''}] ${wDef ? wDef.name : 'Unknown'} +${item.enhancement} (⚡${formatNumber(item.power)}) ${rDef ? `[${rDef.name}]` : '[룬 없음]'}`;
-            selector.appendChild(opt);
-        });
-
-        // 기존 선택값 유지 시도
-        if ([...selector.options].some(o => o.value === currentVal)) {
-            selector.value = currentVal;
-        } else {
-            selector.value = 'current';
-        }
+        const selector = $('rune-target-select'), current = selector.value || state.equippedWeaponUid;
+        selector.innerHTML = weaponOptions() + '<option value="current">다음에 만들 무기</option>';
+        if ([...selector.options].some(o => o.value === current)) selector.value = current;
+    }
+    // 무기 고르기 목록: 대표 무기가 맨 위, 나머지는 공격력 순
+    function weaponOptions() {
+        return [...state.inventory].sort((a, b) => (b.uid === state.equippedWeaponUid) - (a.uid === state.equippedWeaponUid) || b.power - a.power).map(item => {
+            const rune = getRuneDef(item.runeId);
+            return `<option value="${item.uid}">${item.uid === state.equippedWeaponUid ? '[대표] ' : ''}${weaponDef(item.id).name} +${item.enhancement}${rune ? `, ${rune.name}` : ''}, 공격력 ${formatNumber(item.power)}</option>`;
+        }).join('');
     }
 
     // ------------------------------------------------------------------------
@@ -1073,6 +963,7 @@
         if (state.adventure && state.adventure.earnedBuffs && state.adventure.earnedBuffs.includes(20)) {
             success += 0.03;
         }
+        if (hasRune('r_omnipotence')) success += 0.10;
 
         // 25스테이지 클리어 버프: 대성공 확률 +5%
         if (state.adventure && state.adventure.earnedBuffs && state.adventure.earnedBuffs.includes(25)) {
@@ -1097,163 +988,50 @@
     function getEnhanceCost(currentLvl) {
         // 골드 & 광석 소모량 계산
         const gold = Math.floor(150 * Math.pow(1.48, currentLvl));
-        const ore = Math.max(2, Math.floor(2 + (currentLvl * 1.5)));
+        const ore = Math.floor(2 + Math.pow(1.36, currentLvl));
         return { gold, ore };
     }
 
     function renderBlacksmithSelector() {
-        const selector = document.getElementById('smith-target-select');
-        if (!selector) return;
-
-        const currentVal = selector.value;
-        selector.innerHTML = '';
-
-        if (state.inventory.length === 0) {
-            const opt = document.createElement('option');
-            opt.value = '';
-            opt.innerText = '⚠️ 인벤토리에 보관된 무기가 없습니다.';
-            selector.appendChild(opt);
-            updateBlacksmithUI();
-            return;
-        }
-
-        state.inventory.forEach(item => {
-            const wDef = window.WEAPONS_DATABASE.find(w => w.id === item.id);
-            const rDef = getRuneDef(item.runeId);
-            const isEquipped = state.equippedWeaponUid === item.uid;
-
-            const opt = document.createElement('option');
-            opt.value = item.uid;
-            opt.innerText = `[+${item.enhancement}] ${wDef ? wDef.name : 'Unknown'} ${rDef ? `(${rDef.name})` : ''} ⚡${formatNumber(item.power)} ${isEquipped ? '★대표장착' : ''} ${item.locked ? '🔒' : ''}`;
-            selector.appendChild(opt);
-        });
-
-        if (currentVal && [...selector.options].some(o => o.value === currentVal)) {
-            selector.value = currentVal;
-        } else if (state.inventory.length > 0) {
-            selector.value = state.inventory[0].uid;
-        }
-
+        const selector = $('smith-target-select'), current = selector.value || state.equippedWeaponUid;
+        selector.innerHTML = weaponOptions() || '<option value="">먼저 무기를 만드세요</option>';
+        if ([...selector.options].some(o => o.value === current)) selector.value = current;
         updateBlacksmithUI();
     }
 
+    const ODDS = [['great', '대성공 +2', '#6fdcf0'], ['success', '성공 +1', '#a4d867'], ['maintain', '유지', '#9a7a6a'], ['down', '하락 -1', '#ff9a4a'], ['broken', '+0으로', '#e0403a']];
+    let smithSignature = '';
     function updateBlacksmithUI() {
-        const selector = document.getElementById('smith-target-select');
-        const uid = selector ? selector.value : null;
-        const item = state.inventory.find(i => i.uid === uid);
-
-        const titleEl = document.getElementById('smith-weapon-title');
-        const iconEl = document.getElementById('smith-weapon-icon');
-        const currEnhEl = document.getElementById('smith-current-enhance');
-        const nextEnhEl = document.getElementById('smith-next-enhance');
-        const pwrEl = document.getElementById('smith-weapon-power');
-        const btn = document.getElementById('smith-enhance-btn');
-
+        const item = state.inventory.find(i => i.uid === $('smith-target-select').value), btn = $('smith-enhance-btn');
         if (!item) {
-            if (titleEl) titleEl.innerText = '선택된 무기 없음';
-            if (iconEl) iconEl.innerText = '❓';
-            if (currEnhEl) currEnhEl.innerText = '+0';
-            if (nextEnhEl) nextEnhEl.innerText = '+1';
-            if (pwrEl) pwrEl.innerText = '0';
-            if (btn) btn.disabled = true;
+            btn.disabled = true;
             return;
         }
-
-        const wDef = window.WEAPONS_DATABASE.find(w => w.id === item.id);
-        const rDef = getRuneDef(item.runeId);
-
-        if (titleEl) {
-            titleEl.innerText = `${rDef ? `${rDef.prefix} ` : ''}${wDef ? wDef.name : '무기'}`;
-            titleEl.style.color = rDef ? rDef.color : (wDef ? wDef.color : '#fff');
-        }
-        if (iconEl) iconEl.innerText = wDef ? wDef.icon : '🗡️';
-        if (currEnhEl) currEnhEl.innerText = `+${item.enhancement}`;
-        if (pwrEl) pwrEl.innerText = formatNumber(item.power);
-
-        const isMax = item.enhancement >= 30;
-        if (nextEnhEl) nextEnhEl.innerText = isMax ? 'MAX (+30)' : `+${item.enhancement + 1}`;
-
-        const odds = getEnhanceOdds(item.enhancement);
-        document.getElementById('smith-prob-success').innerText = `${Math.round(odds.success * 100)}%`;
-        document.getElementById('smith-prob-great').innerText = `${Math.round(odds.great * 100)}%`;
-        document.getElementById('smith-prob-maintain').innerText = `${Math.round(odds.maintain * 100)}%`;
-        document.getElementById('smith-prob-down').innerText = `${Math.round(odds.down * 100)}%`;
-        document.getElementById('smith-prob-destroy').innerText = `${Math.round(odds.broken * 100)}%`;
-
-        const cost = getEnhanceCost(item.enhancement);
-        document.getElementById('smith-cost-gold').innerText = formatNumber(cost.gold);
-        document.getElementById('smith-cost-ore').innerText = formatNumber(cost.ore);
-
-        if (btn) {
-            if (isMax) {
-                btn.disabled = true;
-                btn.innerText = '🏆 이미 최고 강화 단계 (+30)에 도달했습니다!';
-            } else {
-                const canAfford = state.gold >= cost.gold && state.ore >= cost.ore;
-                btn.disabled = !canAfford;
-                btn.innerText = `🔥 강화 망치질 시작 (+${item.enhancement + 1} 도전) [${formatNumber(cost.gold)}🪙 / ${cost.ore}💎]`;
-            }
-        }
-
+        const isMax = item.enhancement >= 30, cost = getEnhanceCost(item.enhancement), afford = state.gold >= cost.gold && state.ore >= cost.ore;
+        const signature = JSON.stringify([item.uid, item.enhancement, item.power, item.gems, afford, state.gems, state.upgrades.smithMastery, state.upgrades.safetyForge, state.upgrades.greatSuccessAura, window.GEMS_DATABASE.map(g => state.ore >= g.costOre)]);
+        if (signature === smithSignature) return;
+        smithSignature = signature;
+        const def = weaponDef(item.id), rune = getRuneDef(item.runeId), odds = getEnhanceOdds(item.enhancement);
+        setText('smith-weapon-title', `${rune ? `${rune.name} ` : ''}${def.name}`);
+        $('smith-weapon-title').style.color = def.color;
+        $('smith-weapon-icon').style.backgroundPosition = spriteAt('wp', weaponIndex(item.id));
+        setText('smith-current-enhance', `+${item.enhancement}`);
+        setText('smith-next-enhance', isMax ? '최고' : `+${item.enhancement + 1}`);
+        setText('smith-weapon-power', formatNumber(item.power));
+        const shown = ODDS.filter(([key]) => odds[key] > 0);
+        $('smith-odds').innerHTML = `<div>${shown.map(([key, , color]) => `<i style="width:${odds[key] * 100}%;background:${color}"></i>`).join('')}</div><ul>${shown.map(([key, name, color]) => `<li style="--c:${color}">${name} ${(odds[key] * 100).toFixed(odds[key] < 0.1 ? 1 : 0)}%</li>`).join('')}</ul>`;
+        btn.disabled = isMax || !afford;
+        btn.textContent = isMax ? '최고 단계입니다' : `강화하기 (골드 ${formatNumber(cost.gold)}, 광석 ${cost.ore})`;
         renderGemSocketsUI(item);
     }
 
+    const socketsOf = item => Math.min(5, Math.floor(item.enhancement / 5));
     function renderGemSocketsUI(item) {
-        const slotsRow = document.getElementById('gem-socket-slots-row');
-        const invRow = document.getElementById('gem-inventory-row');
-        if (!slotsRow || !invRow) return;
-
         if (!item.gems) item.gems = [];
-
-        // 해금 가능한 소켓 수 계산 (+5강: 1슬롯, +10강: 2슬롯, +15강: 3슬롯, +20강: 4슬롯, +25강: 5슬롯)
-        let maxSockets = 0;
-        if (item.enhancement >= 25) maxSockets = 5;
-        else if (item.enhancement >= 20) maxSockets = 4;
-        else if (item.enhancement >= 15) maxSockets = 3;
-        else if (item.enhancement >= 10) maxSockets = 2;
-        else if (item.enhancement >= 5) maxSockets = 1;
-
-        slotsRow.innerHTML = '';
-        for (let i = 0; i < 5; i++) {
-            const isUnlocked = i < maxSockets;
-            const gemId = item.gems[i] || null;
-            const gemDef = gemId ? window.GEMS_DATABASE.find(g => g.id === gemId) : null;
-
-            const slotEl = document.createElement('div');
-            slotEl.className = `gem-socket-slot ${isUnlocked ? 'unlocked' : 'locked'}`;
-            if (!isUnlocked) {
-                slotEl.innerHTML = `<span style="font-size:1.1rem; opacity:0.4;">🔒</span><span style="font-size:0.65rem; color:#64748b;">+${(i + 1) * 5}강 필요</span>`;
-            } else if (gemDef) {
-                slotEl.innerHTML = `
-                    <span style="font-size:1.4rem;">${gemDef.icon}</span>
-                    <span style="font-size:0.7rem; color:${gemDef.color}; font-weight:700;">${gemDef.name}</span>
-                    <button class="mini-btn danger remove-gem-btn" data-slot="${i}" style="padding:1px 6px; font-size:0.65rem; margin-top:2px;">해제</button>
-                `;
-            } else {
-                slotEl.innerHTML = `<span style="font-size:1.2rem; opacity:0.6;">⭕</span><span style="font-size:0.7rem; color:#94a3b8;">빈 슬롯</span>`;
-            }
-            slotsRow.appendChild(slotEl);
-        }
-
-        // 보유 보석 인벤토리 및 가공/장착 바
-        invRow.innerHTML = '<div style="width:100%; font-size:0.75rem; color:#94a3b8; font-weight:700; margin-bottom:4px;">💎 보석 가공소 & 보유 보석 (광석 💎으로 연마):</div>';
-        window.GEMS_DATABASE.forEach(gem => {
-            const count = state.gems[gem.id] || 0;
-            const gemCard = document.createElement('div');
-            gemCard.className = 'gem-inv-card';
-            gemCard.innerHTML = `
-                <span style="font-size:1.2rem;">${gem.icon}</span>
-                <div style="flex:1;">
-                    <div style="font-weight:700; color:${gem.color}; font-size:0.75rem;">${gem.name} <b style="color:#fff;">(x${count})</b></div>
-                    <div style="font-size:0.68rem; color:#94a3b8;">${gem.desc}</div>
-                </div>
-                <div style="display:flex; gap:4px;">
-                    <button class="mini-btn craft-gem-btn" data-id="${gem.id}" style="padding:3px 8px; font-size:0.7rem;">연마 (${gem.costOre}💎)</button>
-                    <button class="mini-btn highlight equip-gem-btn" data-id="${gem.id}" ${count > 0 && item.gems.length < maxSockets ? '' : 'disabled'} style="padding:3px 8px; font-size:0.7rem;">장착</button>
-                </div>
-            `;
-            invRow.appendChild(gemCard);
-        });
+        const open = socketsOf(item), gemAt = id => window.GEMS_DATABASE.findIndex(g => g.id === id);
+        $('gem-socket-slots-row').innerHTML = [0, 1, 2, 3, 4].map(i => item.gems[i] ? `<button class="remove-gem-btn" data-slot="${i}" title="누르면 빼냅니다">${sprite('ui', UI.gem + gemAt(item.gems[i]))}</button>` : `<button disabled>${i < open ? '빈 칸' : `+${(i + 1) * 5}강`}</button>`).join('');
+        $('gem-inventory-row').innerHTML = window.GEMS_DATABASE.map((gem, i) => `<div class="card-row">${sprite('ui', UI.gem + i)}<div class="grow"><b style="color:${gem.color}">${gem.name} <span class="lv">x${state.gems[gem.id] || 0}</span></b><small>${gem.desc}</small></div>
+            <button class="craft-gem-btn" data-id="${gem.id}" ${state.ore >= gem.costOre ? '' : 'disabled'}>연마 (광석 ${gem.costOre})</button><button class="equip-gem-btn buy" style="min-width:0" data-id="${gem.id}" ${state.gems[gem.id] > 0 && item.gems.length < open ? '' : 'disabled'}>장착</button></div>`).join('');
     }
 
     function executeBlacksmithEnhance() {
@@ -1264,7 +1042,7 @@
 
         const cost = getEnhanceCost(item.enhancement);
         if (state.gold < cost.gold || state.ore < cost.ore) {
-            showToast('⚠️ 재화가 부족합니다! (골드 또는 에테르 광석 확인)', 'warning');
+            showToast('재화가 부족합니다! (골드 또는 에테르 광석 확인)', 'warning');
             return;
         }
 
@@ -1300,25 +1078,28 @@
             resultType = 'broken';
         }
 
+        orderEvent('enhance', item.enhancement);
         // 새 스탯 및 파워 갱신
         item.power = computeWeaponItemPower(wDef, item.enhancement, item.quality, rDef, item.gems);
 
         // 연출 및 사운드 피드백
         if (resultType === 'great') {
             window.SoundFX.playLegendaryFanfare();
-            showToast(`🌟 대성공!! 운명의 불꽃이 폭발하여 [+${item.enhancement}] 2단계 급상승!`, 'success');
+            window.ForgeScene.celebrate('#6fdcf0');
+            showToast(`대성공!! 운명의 불꽃이 폭발하여 [+${item.enhancement}] 2단계 급상승!`, 'success');
         } else if (resultType === 'success') {
             window.SoundFX.playBuySound();
-            showToast(`✨ 강화 성공! [+${prevEnh}] ➔ [+${item.enhancement}] 도달!`, 'success');
+            window.ForgeScene.strike(true, false);
+            showToast(`강화 성공! [+${prevEnh}] → [+${item.enhancement}] 도달!`, 'success');
         } else if (resultType === 'maintain') {
             window.SoundFX.playAnvilHit(false);
-            showToast(`🛡️ 강화 실패! 단계가 안전하게 유지되었습니다. (+${item.enhancement})`, 'info');
+            showToast(`강화 실패! 단계가 안전하게 유지되었습니다. (+${item.enhancement})`, 'info');
         } else if (resultType === 'down') {
             window.SoundFX.playAnvilHit(true);
-            showToast(`⚠️ 강화 실패로 등급이 미끄러졌습니다... (+${item.enhancement})`, 'warning');
+            showToast(`강화 실패로 등급이 미끄러졌습니다... (+${item.enhancement})`, 'warning');
         } else if (resultType === 'broken') {
             window.SoundFX.playAnvilHit(true);
-            showToast(`💥 대장장이의 실수로 모루가 폭발했습니다! 강화 단계가 [+0]으로 초기화되었습니다!`, 'danger');
+            showToast(`대장장이의 실수로 모루가 폭발했습니다! 강화 단계가 [+0]으로 초기화되었습니다!`, 'danger');
         }
 
         renderBlacksmithSelector();
@@ -1332,13 +1113,13 @@
         const gem = window.GEMS_DATABASE.find(g => g.id === gemId);
         if (!gem) return;
         if (state.ore < gem.costOre) {
-            showToast(`⚠️ 에테르 광석이 부족합니다! (${gem.costOre}💎 필요)`, 'warning');
+            showToast(`에테르 광석이 부족합니다! (${gem.costOre}광석 필요)`, 'warning');
             return;
         }
         state.ore -= gem.costOre;
         state.gems[gemId] = (state.gems[gemId] || 0) + 1;
         window.SoundFX.playBuySound();
-        showToast(`💎 [${gem.name}] 연마 완료!`, 'success');
+        showToast(`광석 [${gem.name}] 연마 완료!`, 'success');
         updateBlacksmithUI();
         updateUI();
         autoSave();
@@ -1350,21 +1131,15 @@
         const item = state.inventory.find(i => i.uid === uid);
         if (!item) return;
 
-        let maxSockets = 0;
-        if (item.enhancement >= 25) maxSockets = 5;
-        else if (item.enhancement >= 20) maxSockets = 4;
-        else if (item.enhancement >= 15) maxSockets = 3;
-        else if (item.enhancement >= 10) maxSockets = 2;
-        else if (item.enhancement >= 5) maxSockets = 1;
-
+        const maxSockets = socketsOf(item);
         if (!item.gems) item.gems = [];
         if (item.gems.length >= maxSockets) {
-            showToast('⚠️ 더 이상 장착할 수 있는 소켓 슬롯이 없습니다! (+강화 필요)', 'warning');
+            showToast('더 이상 장착할 수 있는 소켓 슬롯이 없습니다! (+강화 필요)', 'warning');
             return;
         }
 
         if ((state.gems[gemId] || 0) <= 0) {
-            showToast('⚠️ 보유한 보석이 없습니다!', 'warning');
+            showToast('보유한 보석이 없습니다!', 'warning');
             return;
         }
 
@@ -1377,7 +1152,7 @@
 
         window.SoundFX.playCraftComplete();
         const gem = window.GEMS_DATABASE.find(g => g.id === gemId);
-        showToast(`✨ [${gem ? gem.name : '보석'}] 소켓 장착 완료!`, 'success');
+        showToast(`[${gem ? gem.name : '보석'}] 소켓 장착 완료!`, 'success');
         updateBlacksmithUI();
         renderInventoryList();
         updateUI();
@@ -1398,7 +1173,7 @@
         item.power = computeWeaponItemPower(wDef, item.enhancement, item.quality, rDef, item.gems);
 
         window.SoundFX.playCoinSound();
-        showToast('💎 보석을 안전하게 추출하여 보관함에 반환했습니다.', 'info');
+        showToast('광석 보석을 안전하게 추출하여 보관함에 반환했습니다.', 'info');
         updateBlacksmithUI();
         renderInventoryList();
         updateUI();
@@ -1411,22 +1186,21 @@
 
         const currentLvl = state.upgrades[upgradeId] || 0;
         if (currentLvl >= def.maxLevel) {
-            showToast('⚠️ 이미 최고 레벨에 도달했습니다!', 'warning');
+            showToast('이미 최고 레벨에 도달했습니다!', 'warning');
             return;
         }
 
         const cost = Math.floor(def.baseCost * Math.pow(def.costMul, currentLvl));
         if (state.gold < cost) {
-            showToast(`⚠️ 골드가 부족합니다! (${formatNumber(cost)} 🪙 필요)`, 'warning');
+            showToast(`골드가 부족합니다! (${formatNumber(cost)} 골드 필요)`, 'warning');
             return;
         }
 
         state.gold -= cost;
         state.upgrades[upgradeId] = currentLvl + 1;
+        refreshWeaponPowers();
         window.SoundFX.playBuySound();
 
-        showToast(`⚒️ [${def.title}] 레벨 ${state.upgrades[upgradeId]} 달성!`, 'success');
-        renderUpgradesList();
         updateUI();
         autoSave();
     }
@@ -1436,28 +1210,12 @@
     // ------------------------------------------------------------------------
 
     function unlockDungeon(dungeonId) {
-        const dDef = window.DUNGEONS_DATABASE.find(d => d.id === dungeonId);
-        if (!dDef) return;
-
-        if (state.dungeons[dungeonId] > 0) return;
-
-        const currentDPS = getMercenaryTotalDPS();
-        if (currentDPS < dDef.reqPower) {
-            showToast(`⚠️ 용병단 전투력이 부족합니다! (${formatNumber(dDef.reqPower)} 필요)`, 'warning');
-            return;
-        }
-
-        if (state.gold < dDef.cost) {
-            showToast(`⚠️ 해금 골드가 부족합니다! (${formatNumber(dDef.cost)} 🪙 필요)`, 'warning');
-            return;
-        }
-
-        state.gold -= dDef.cost;
-        state.dungeons[dungeonId] = 1;
+        const def = window.DUNGEONS_DATABASE.find(d => d.id === dungeonId), level = state.dungeons[dungeonId] || 0, cost = dungeonCost(def, level);
+        if (state.gold < cost || (level === 0 && getMercenaryTotalDPS() < def.reqPower)) return;
+        state.gold -= cost;
+        state.dungeons[dungeonId] = level + 1;
         window.SoundFX.playBuySound();
-
-        showToast(`⚔️ [${dDef.name}] 원정대 탐험 시작!`, 'success');
-        renderDungeonsList();
+        if (level === 0) showToast(`${def.name} 원정 시작`, 'success');
         updateUI();
         autoSave();
     }
@@ -1467,105 +1225,60 @@
     // ------------------------------------------------------------------------
 
     let adventureBattleState = null;
-    let adventureAnimFrame = null;
+    const stick = { x: 0, y: 0 }; // 터치 조이스틱
     const playerKeys = { w: false, a: false, s: false, d: false, space: false, shift: false, e: false };
 
+    // 30층 다음은 심연: 앞의 서른 층이 점점 강해져 되돌아온다
+    function getStage(n) {
+        const list = window.STAGES_DATABASE;
+        const gold = list[Math.min(n, list.length) - 1].rewardGold / (1 + Math.min(n, list.length) / 2); // 관문 보상이 시설 비용을 앞지르지 않게
+        if (n <= list.length) return { ...list[n - 1], rewardGold: Math.round(gold) };
+        const base = list[(n - 1) % list.length], top = list[list.length - 1], k = Math.pow(1.9, n - list.length);
+        return {
+            ...base, stage: n, name: `심연의 ${base.name.replace(/ \(.*\)/, '')}`, desc: '끝을 넘어선 자에게만 열리는 층입니다. 돌파할 때마다 공격력이 영구히 10% 오릅니다.', buffReward: null,
+            recPower: top.recPower * k, bossHp: top.bossHp * 2.5 * k, bossAtk: top.bossAtk * 2.5 * k, minionHp: top.minionHp * 2 * k, minionAtk: top.minionAtk * 2.5 * k, minionCount: 45, rewardGold: gold * k, rewardOre: Math.round(top.rewardOre * Math.pow(1.15, n - list.length))
+        };
+    }
+
     function selectAdventureStage(stageNum) {
-        const totalStages = window.STAGES_DATABASE.length;
-        const target = Math.max(1, Math.min(totalStages, stageNum));
+        const target = Math.max(1, Math.min((state.adventure.maxClearedStage || 0) + 1, stageNum));
         state.adventure.currentStage = target;
         renderAdventureStageUI();
     }
 
     function renderAdventureStageUI() {
-        const stageNum = state.adventure.currentStage || 1;
-        const stageDef = window.STAGES_DATABASE.find(s => s.stage === stageNum);
-        if (!stageDef) return;
-
-        const maxCleared = state.adventure.maxClearedStage || 0;
-        const isLocked = stageNum > maxCleared + 1;
-
-        // 헤더 뱃지
-        const badge = document.getElementById('adv-current-stage-badge');
-        if (badge) badge.innerHTML = `현재 선택: <b style="color:var(--accent-gold);">STAGE ${stageNum}</b> (최고 클리어: STAGE ${maxCleared})`;
-
-        document.getElementById('adv-stage-num').innerText = `STAGE ${stageNum}`;
-        document.getElementById('adv-stage-name').innerText = stageDef.name;
-        document.getElementById('adv-rec-power').innerText = formatNumber(stageDef.recPower);
-        document.getElementById('adv-stage-desc').innerText = stageDef.desc;
-
-        document.getElementById('adv-boss-icon').innerText = stageDef.bossIcon;
-        document.getElementById('adv-boss-name').innerText = stageDef.bossName;
-        document.getElementById('adv-boss-name').style.color = stageDef.bossColor;
-        document.getElementById('adv-boss-hp').innerText = formatNumber(stageDef.bossHp);
-        document.getElementById('adv-boss-atk').innerText = formatNumber(stageDef.bossAtk);
-
-        // 버프 박스
-        const buffBox = document.getElementById('adv-buff-reward-box');
-        const buffText = document.getElementById('adv-buff-text');
-        if (stageDef.buffReward) {
-            buffBox.style.display = 'block';
-            buffText.innerHTML = `<b>${stageDef.buffReward.title}:</b> ${stageDef.buffReward.desc}`;
-        } else {
-            buffBox.style.display = 'none';
-        }
-
-        document.getElementById('adv-stage-select-label').innerText = `Stage ${stageNum} / ${window.STAGES_DATABASE.length}`;
-
-        const startBtn = document.getElementById('adv-start-battle-btn');
-        if (isLocked) {
-            startBtn.disabled = true;
-            startBtn.innerText = `🔒 이전 스테이지 클리어 필요`;
-            startBtn.style.opacity = '0.5';
-        } else {
-            startBtn.disabled = false;
-            startBtn.innerText = `⚔️ STAGE ${stageNum} 모험 출격하기 (START)`;
-            startBtn.style.opacity = '1';
-        }
-
+        const n = state.adventure.currentStage || 1, def = getStage(n), weapon = getEquippedWeapon();
+        setText('adv-stage-num', `${n}층`);
+        setText('adv-stage-name', def.name);
+        setText('adv-stage-desc', def.desc);
+        setText('adv-rec-power', formatNumber(def.recPower));
+        $('adv-rec-power').style.color = weapon && weapon.power >= def.recPower ? 'var(--ok)' : 'var(--bad)';
+        $('adv-boss-art').style.backgroundPositionX = `${-((n - 1) % 30) * 128}px`;
+        setText('adv-boss-name', def.bossName);
+        setText('adv-boss-hp', formatNumber(def.bossHp));
+        setText('adv-boss-atk', formatNumber(def.bossAtk));
+        setText('adv-buff-text', def.buffReward ? `첫 돌파 보상, ${def.buffReward.title}: ${def.buffReward.desc}` : '');
+        $('adv-prev-stage-btn').disabled = n <= 1;
+        $('adv-next-stage-btn').disabled = n > (state.adventure.maxClearedStage || 0);
         renderEarnedBuffsList();
     }
 
     function renderEarnedBuffsList() {
-        const container = document.getElementById('adv-earned-buffs-list');
-        if (!container) return;
-
-        const earned = state.adventure.earnedBuffs || [];
-        if (earned.length === 0) {
-            container.innerHTML = '<div class="none-text" style="color:#666; font-size:0.8rem; padding:8px;">아직 획득한 관문 버프가 없습니다. 5, 10, 15 스테이지를 돌파하여 영구 버프를 획득하세요!</div>';
-            return;
-        }
-
-        container.innerHTML = '';
-        earned.forEach(stNum => {
-            const stDef = window.STAGES_DATABASE.find(s => s.stage === stNum);
-            if (!stDef || !stDef.buffReward) return;
-
-            const card = document.createElement('div');
-            card.className = 'upgrade-card';
-            card.style.borderColor = '#eab308';
-            card.innerHTML = `
-                <div class="upg-info">
-                    <span class="upg-title" style="color:#fef08a;">🌟 [Stage ${stNum}] ${stDef.buffReward.title}</span>
-                    <span class="upg-desc">${stDef.buffReward.desc}</span>
-                </div>
-                <span style="color:#00ffaa; font-weight:800; font-size:0.75rem;">영구 적용 중</span>
-            `;
-            container.appendChild(card);
-        });
+        const abyss = Math.max(0, (state.adventure.maxClearedStage || 0) - 30);
+        $('adv-earned-buffs-list').innerHTML = window.STAGES_DATABASE.filter(d => d.buffReward).map((d, i) => `<div class="card-row ${hasBuff(d.stage) ? '' : 'off'}">${sprite('ui', [10, 15, 17, 12, 1, 18][i])}<div class="grow"><b>${d.stage}층, ${d.buffReward.title}</b><small>${d.buffReward.desc}</small></div></div>`).join('')
+            + (abyss ? `<div class="card-row">${sprite('ui', 28)}<div class="grow"><b>심연 ${abyss}층 돌파</b><small>공격력 +${abyss * 10}%</small></div></div>` : '');
     }
 
     function startAdventureBattle() {
         const stageNum = state.adventure.currentStage || 1;
-        const stageDef = window.STAGES_DATABASE.find(s => s.stage === stageNum);
-        if (!stageDef) return;
+        const stageDef = getStage(stageNum);
 
         const eqWeapon = getEquippedWeapon();
         const basePlayerPower = eqWeapon ? eqWeapon.power : 10;
         const wDef = eqWeapon ? window.WEAPONS_DATABASE.find(w => w.id === eqWeapon.id) : null;
 
         // 플레이어 기본 체력 및 버프 반영
-        let playerMaxHp = 100 + Math.floor(basePlayerPower * 0.5);
+        let playerMaxHp = 120 + Math.floor(basePlayerPower * 0.75);
         const vitalityDef = window.UPGRADES_DATABASE.find(u => u.id === 'heroicVitality');
         if (vitalityDef) {
             playerMaxHp = Math.floor(playerMaxHp * vitalityDef.effect(state.upgrades.heroicVitality || 0));
@@ -1587,6 +1300,7 @@
         const sapphireCount = eqGems.filter(g => g === 'gem_sapphire').length;
         if (sapphireCount > 0) playerMaxHp = Math.floor(playerMaxHp * (1 + sapphireCount * 0.30));
 
+        if (hasBuff(20)) playerSpeed *= 1.2;
         const topazCount = eqGems.filter(g => g === 'gem_topaz').length;
         if (topazCount > 0) playerSpeed = Math.floor(playerSpeed * (1 + topazCount * 0.20));
 
@@ -1618,15 +1332,19 @@
                 speed: playerSpeed,
                 baseSpeed: playerSpeed,
                 size: 18,
-                atk: Math.max(15, Math.floor(basePlayerPower * 0.8)),
+                atk: Math.max(15, Math.floor(basePlayerPower * 0.8 * (hasBuff(10) ? 1.25 : 1) * (hasBuff(20) ? 1.6 : 1) * (hasRune('r_transcendence') ? 3 : 1))),
+                face: 1,
+                dashX: 0,
+                dashY: 0,
+                art: eqWeapon ? weaponIndex(eqWeapon.id) : 0,
+                color: wDef ? wDef.color : '#c0c0c0',
                 swingTimer: 0,
                 swingDuration: playerSwingDuration,
                 dashCooldown: 0,
                 dashDuration: 0,
                 isInvincible: false,
                 swordBeamCooldown: 0,
-                weaponIcon: wDef ? wDef.icon : '🗡️',
-                weaponName: wDef ? wDef.name : '기본 단검'
+                gemDash: 1 - Math.min(0.6, eqGems.filter(g => g === 'gem_topaz').length * 0.15)
             },
             boss: {
                 x: 480,
@@ -1649,37 +1367,29 @@
         };
 
         window.SoundFX.playBuySound();
-        showToast(`⚔️ [${stageDef.name}] 모험 전투 개시!`, 'info');
+        showToast(`[${stageDef.name}] 모험 전투 개시!`, 'info');
 
-        // 포커스 및 루프 가동
-        const arena = document.getElementById('adv-arena-wrapper');
-        if (arena) {
-            arena.scrollIntoView({ behavior: 'smooth', block: 'start' });
-        }
-        if (document.activeElement && typeof document.activeElement.blur === 'function') {
-            document.activeElement.blur();
-        }
-
-        if (!adventureAnimFrame) {
-            lastAdvFrameTime = performance.now();
-            adventureLoop(performance.now());
-        }
+        $('battle').hidden = false;
+        document.body.classList.add('in-battle');
+        if (document.activeElement) document.activeElement.blur();
+        lastAdvFrameTime = performance.now();
+        requestAnimationFrame(adventureLoop);
     }
 
     let lastAdvFrameTime = performance.now();
 
     function adventureLoop(now) {
-        const dt = Math.min(0.1, (now - lastAdvFrameTime) / 1000);
+        if (!adventureBattleState) return;
+        const dt = Math.min(0.05, (now - lastAdvFrameTime) / 1000);
         lastAdvFrameTime = now;
-
-        if (adventureBattleState && adventureBattleState.active) {
-            updateAdventureBattle(dt);
-            renderAdventureBattle();
-            adventureAnimFrame = requestAnimationFrame(adventureLoop);
-        } else {
-            renderAdventureIdle();
-            adventureAnimFrame = requestAnimationFrame(adventureLoop);
-        }
+        updateAdventureBattle(dt);
+        if (!adventureBattleState) return;
+        window.ForgeScene.battle(adventureBattleState, dt);
+        // 세로 화면에서는 전투장이 화면보다 넓으니 주인공을 따라간다
+        const canvas = $('adventure-canvas'), spare = canvas.offsetWidth - canvas.parentElement.offsetWidth;
+        const follow = Math.max(0, Math.min(spare, adventureBattleState.player.x / 600 * canvas.offsetWidth - canvas.parentElement.offsetWidth / 2));
+        canvas.style.transform = spare > 0 ? `translateX(${-Math.round(follow)}px)` : '';
+        requestAnimationFrame(adventureLoop);
     }
 
     function updateAdventureBattle(dt) {
@@ -1688,7 +1398,7 @@
 
         b.timeLeft -= dt;
         if (b.timeLeft <= 0) {
-            endAdventureBattle(false, '⏱️ 제한시간(60초) 초과로 보스를 격파하지 못했습니다!');
+            endAdventureBattle(false, '제한시간(60초) 초과로 보스를 격파하지 못했습니다!');
             return;
         }
 
@@ -1697,6 +1407,10 @@
         // 플레이어 쿨다운 감소
         if (p.dashCooldown > 0) p.dashCooldown -= dt;
         if (p.swordBeamCooldown > 0) p.swordBeamCooldown -= dt;
+        if (p.hp <= 0) {
+            endAdventureBattle(false, '쓰러졌습니다. 무기를 더 강화해 보세요.');
+            return;
+        }
         if (p.dashDuration > 0) {
             p.dashDuration -= dt;
             p.isInvincible = true;
@@ -1718,6 +1432,10 @@
             dx *= 0.7071;
             dy *= 0.7071;
         }
+
+        if (stick.x || stick.y) { dx = stick.x; dy = stick.y; }
+        p.moving = !!(dx || dy);
+        if (dx) p.face = Math.sign(dx);
 
         // 대시 발동 (Shift 키)
         if (playerKeys.shift && p.dashCooldown <= 0 && (dx !== 0 || dy !== 0)) {
@@ -1755,7 +1473,7 @@
                     b.floatingTexts.push({
                         x: b.boss.x,
                         y: b.boss.y - 35,
-                        text: `⚡ BEAM ${formatNumber(proj.dmg)}!`,
+                        text: `${formatNumber(proj.dmg)}!`,
                         color: '#38bdf8',
                         life: 0.9
                     });
@@ -1764,7 +1482,8 @@
                 b.minions.forEach(m => {
                     if (m.hp <= 0) return;
                     const mDist = Math.hypot(m.x - proj.x, m.y - proj.y);
-                    if (mDist <= proj.size + m.size) {
+                    if (mDist <= proj.size + m.size && !(proj.hitList || (proj.hitList = [])).includes(m)) {
+                        proj.hitList.push(m);
                         m.hp -= proj.dmg;
                         b.floatingTexts.push({
                             x: m.x,
@@ -1789,7 +1508,7 @@
                     const distToPlayer = Math.hypot(p.x - t.x, p.y - t.y);
                     if (distToPlayer <= t.radius && !p.isInvincible) {
                         p.hp -= t.dmg;
-                        b.floatingTexts.push({ x: p.x, y: p.y - 25, text: `💥 AOE -${t.dmg}`, color: '#ef4444', life: 0.9 });
+                        b.floatingTexts.push({ x: p.x, y: p.y - 25, text: `-${formatNumber(t.dmg)}`, color: '#ef4444', life: 0.9 });
                         window.SoundFX.playAnvilHit(true);
                     }
                 }
@@ -1823,7 +1542,7 @@
                         dmg: Math.floor(boss.atk * 1.5),
                         exploded: false
                     });
-                    b.floatingTexts.push({ x: boss.x, y: boss.y - 45, text: `⚠️ 광역 폭발 경고!`, color: '#f59e0b', life: 1.0 });
+                    b.floatingTexts.push({ x: boss.x, y: boss.y - 45, text: `광역 폭발 경고!`, color: '#f59e0b', life: 1.0 });
                 }
             }
 
@@ -1832,22 +1551,22 @@
                 boss.attackCooldown = 1.2;
                 if (!p.isInvincible) {
                     p.hp -= boss.atk;
-                    b.floatingTexts.push({ x: p.x, y: p.y - 20, text: `-${boss.atk}`, color: '#ff3344', life: 0.8 });
+                    b.floatingTexts.push({ x: p.x, y: p.y - 20, text: `-${formatNumber(boss.atk)}`, color: '#ff3344', life: 0.8 });
                     window.SoundFX.playAnvilHit(true);
 
                     if (p.hp <= 0) {
-                        endAdventureBattle(false, `💀 보스 [${boss.name}]에게 쓰러졌습니다!`);
+                        endAdventureBattle(false, `보스 [${boss.name}]에게 쓰러졌습니다!`);
                         return;
                     }
                 } else {
-                    b.floatingTexts.push({ x: p.x, y: p.y - 20, text: `🛡️ 회피!`, color: '#38bdf8', life: 0.6 });
+                    b.floatingTexts.push({ x: p.x, y: p.y - 20, text: `회피!`, color: '#38bdf8', life: 0.6 });
                 }
             }
         }
 
         // 미니언 AI
         b.minions.forEach(m => {
-            if (m.hp <= 0) return;
+            if (m.hp <= 0 || !adventureBattleState) return;
             const mdx = p.x - m.x;
             const mdy = p.y - m.y;
             const mDist = Math.hypot(mdx, mdy);
@@ -1862,22 +1581,23 @@
                 m.attackCooldown = 1.5;
                 if (!p.isInvincible) {
                     p.hp -= m.atk;
-                    b.floatingTexts.push({ x: p.x, y: p.y - 15, text: `-${m.atk}`, color: '#ff7777', life: 0.7 });
+                    b.floatingTexts.push({ x: p.x, y: p.y - 15, text: `-${formatNumber(m.atk)}`, color: '#ff7777', life: 0.7 });
 
                     if (p.hp <= 0) {
-                        endAdventureBattle(false, `💀 몬스터 무리에게 쓰러졌습니다!`);
+                        endAdventureBattle(false, `몬스터 무리에게 쓰러졌습니다!`);
                         return;
                     }
                 }
             }
         });
 
+        if (!adventureBattleState) return;
         // 죽은 미니언 정리
         b.minions = b.minions.filter(m => m.hp > 0);
 
         // 보스 사망 시 승리!
         if (boss.hp <= 0) {
-            endAdventureBattle(true, `🎉 STAGE ${b.stageDef.stage} 돌파 성공!`);
+            endAdventureBattle(true, `STAGE ${b.stageDef.stage} 돌파 성공!`);
             return;
         }
 
@@ -1892,25 +1612,28 @@
         const pHpPct = Math.max(0, Math.min(100, (p.hp / p.maxHp) * 100));
         const bHpPct = Math.max(0, Math.min(100, (boss.hp / boss.maxHp) * 100));
 
-        document.getElementById('arena-player-hp-text').innerText = `${Math.max(0, Math.floor(p.hp))}/${p.maxHp}`;
+        document.getElementById('arena-player-hp-text').innerText = `체력 ${formatNumber(Math.max(0, p.hp))} / ${formatNumber(p.maxHp)}`;
         document.getElementById('arena-player-hp-bar').style.width = `${pHpPct}%`;
 
         document.getElementById('arena-boss-hp-label').innerText = `${boss.name} (${Math.floor(bHpPct)}%)`;
         document.getElementById('arena-boss-hp-bar').style.width = `${bHpPct}%`;
 
-        document.getElementById('arena-timer').innerText = `⏱️ ${b.timeLeft.toFixed(1)}s`;
+        document.getElementById('arena-timer').innerText = b.timeLeft.toFixed(1);
+        document.querySelector('#act-dash b').style.width = `${100 - Math.max(0, p.dashCooldown) / 1.8 * 100}%`;
+        document.querySelector('#act-beam b').style.width = `${100 - Math.max(0, p.swordBeamCooldown) / 3.5 * 100}%`;
     }
 
     function performPlayerDash(dx, dy) {
         const b = adventureBattleState;
         if (!b) return;
         const p = b.player;
-        p.dashCooldown = 1.8;
+        p.dashX = dx;
+        p.dashY = dy;
+        p.dashCooldown = 1.8 * p.gemDash;
         p.dashDuration = 0.25;
         p.speed = p.baseSpeed * 2.8;
         p.isInvincible = true;
         window.SoundFX.playCoinSound();
-        b.floatingTexts.push({ x: p.x, y: p.y - 25, text: `💨 DASH!`, color: '#38bdf8', life: 0.5 });
     }
 
     function performPlayerSwordBeam() {
@@ -1939,7 +1662,6 @@
             hitBoss: false
         });
 
-        b.floatingTexts.push({ x: p.x, y: p.y - 30, text: `🗡️ SWORD BEAM!`, color: '#67e8f9', life: 0.7 });
     }
 
     function performPlayerAttack() {
@@ -1947,7 +1669,10 @@
         if (!b) return;
 
         const p = b.player;
+        if (p.swingTimer > 0) return;
         p.swingTimer = p.swingDuration;
+        const foes = [b.boss, ...b.minions].map(e => [Math.hypot(e.x - p.x, e.y - p.y), e.x - p.x]).sort((a, c) => a[0] - c[0]);
+        if (foes[0][0] < 110 && foes[0][1]) p.face = Math.sign(foes[0][1]);
         window.SoundFX.playAnvilHit(false);
 
         const attackRange = 70;
@@ -1963,7 +1688,7 @@
             b.floatingTexts.push({
                 x: b.boss.x,
                 y: b.boss.y - 30,
-                text: `${isCrit ? '💥 CRIT ' : ''}${formatNumber(dmg)}!`,
+                text: `${isCrit ? '강타 ' : ''}${formatNumber(dmg)}!`,
                 color: isCrit ? '#ffea00' : '#00e5ff',
                 life: 0.8
             });
@@ -1991,19 +1716,25 @@
         const stageDef = adventureBattleState.stageDef;
         adventureBattleState.active = false;
         adventureBattleState = null;
+        $('battle').hidden = true;
+        document.body.classList.remove('in-battle');
+        stick.x = stick.y = 0;
+        Object.keys(playerKeys).forEach(k => { playerKeys[k] = false; });
 
         if (isVictory) {
             window.SoundFX.playCraftComplete();
-            showToast(`${msg} (+${formatNumber(stageDef.rewardGold)} 🪙, +${stageDef.rewardOre} 💎)`, 'success');
+            showToast(`${msg} 골드 +${formatNumber(stageDef.rewardGold)}, 광석 +${formatNumber(stageDef.rewardOre)}`, 'success');
 
-            state.gold += stageDef.rewardGold;
+            earnGold(stageDef.rewardGold);
             state.ore += stageDef.rewardOre;
+            orderEvent('stage', stageDef.stage);
+            window.ForgeScene.celebrate(stageDef.bossColor);
 
             // RPG 보스 격파 시 보석 원석 드랍 찬스 (30% 확률)
             if (Math.random() < 0.30 && window.GEMS_DATABASE && window.GEMS_DATABASE.length > 0) {
                 const randomGem = window.GEMS_DATABASE[Math.floor(Math.random() * window.GEMS_DATABASE.length)];
                 state.gems[randomGem.id] = (state.gems[randomGem.id] || 0) + 1;
-                showToast(`🎁 보스 전리품! [${randomGem.name}] 보석 획득!`, 'success');
+                showToast(`보스 전리품! [${randomGem.name}] 보석 획득!`, 'success');
             }
 
             // 최고 클리어 스테이지 갱신
@@ -2014,16 +1745,15 @@
                 if (stageDef.stage % 5 === 0 && !state.adventure.earnedBuffs.includes(stageDef.stage)) {
                     state.adventure.earnedBuffs.push(stageDef.stage);
                     if (stageDef.buffReward) {
-                        showToast(`🏆 [영구 관문 버프 획득!] ${stageDef.buffReward.title}: ${stageDef.buffReward.desc}`, 'success');
+                        showToast(`[영구 관문 버프 획득!] ${stageDef.buffReward.title}: ${stageDef.buffReward.desc}`, 'success');
                         window.SoundFX.playLegendaryFanfare();
                     }
                 }
             }
 
             // 다음 스테이지 자동 선택
-            if (stageDef.stage < window.STAGES_DATABASE.length) {
-                state.adventure.currentStage = stageDef.stage + 1;
-            }
+            state.adventure.currentStage = stageDef.stage + 1;
+            refreshWeaponPowers();
         } else {
             showToast(msg, 'warning');
         }
@@ -2033,664 +1763,186 @@
         autoSave();
     }
 
-    function renderAdventureBattle() {
-        const canvas = document.getElementById('adventure-canvas');
-        if (!canvas) return;
-        const ctx = canvas.getContext('2d');
-        const b = adventureBattleState;
-        if (!b) return;
 
-        // 배경
-        ctx.fillStyle = '#060911';
-        ctx.fillRect(0, 0, 600, 340);
-
-        // 격자 그리드 라인
-        ctx.strokeStyle = 'rgba(255, 255, 255, 0.04)';
-        ctx.lineWidth = 1;
-        for (let x = 0; x < 600; x += 40) {
-            ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, 340); ctx.stroke();
-        }
-        for (let y = 0; y < 340; y += 40) {
-            ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(600, y); ctx.stroke();
-        }
-
-        // 보스 특수 광역 장판 렌더링
-        if (b.telegraphs) {
-            b.telegraphs.forEach(t => {
-                ctx.save();
-                ctx.beginPath();
-                ctx.arc(t.x, t.y, t.radius, 0, Math.PI * 2);
-                ctx.fillStyle = t.exploded ? 'rgba(239, 68, 68, 0.45)' : 'rgba(239, 68, 68, 0.2)';
-                ctx.fill();
-                ctx.strokeStyle = '#ef4444';
-                ctx.lineWidth = 2;
-                ctx.setLineDash([4, 4]);
-                ctx.stroke();
-                ctx.restore();
-            });
-        }
-
-        // 투사체 (검기) 렌더링
-        if (b.projectiles) {
-            b.projectiles.forEach(proj => {
-                ctx.save();
-                ctx.shadowColor = '#00e5ff';
-                ctx.shadowBlur = 10;
-                ctx.fillStyle = '#67e8f9';
-                ctx.beginPath();
-                ctx.arc(proj.x, proj.y, proj.size / 2, 0, Math.PI * 2);
-                ctx.fill();
-                ctx.restore();
-            });
-        }
-
-        // 미니언 그리기
-        ctx.font = '20px sans-serif';
-        ctx.textAlign = 'center';
-        ctx.textBaseline = 'middle';
-        b.minions.forEach(m => {
-            ctx.fillText(m.icon, m.x, m.y);
-            // 미니언 미니 HP 바
-            const pct = Math.max(0, m.hp / m.maxHp);
-            ctx.fillStyle = 'rgba(0,0,0,0.6)';
-            ctx.fillRect(m.x - 12, m.y - 18, 24, 3);
-            ctx.fillStyle = '#ff4444';
-            ctx.fillRect(m.x - 12, m.y - 18, 24 * pct, 3);
-        });
-
-        // 보스 그리기
-        const boss = b.boss;
-        ctx.font = '36px sans-serif';
-        ctx.fillText(boss.icon, boss.x, boss.y);
-
-        // 플레이어 & 무기 휘두르기 이펙트
-        const p = b.player;
-        if (p.isInvincible) {
-            ctx.save();
-            ctx.strokeStyle = '#38bdf8';
-            ctx.lineWidth = 3;
-            ctx.beginPath();
-            ctx.arc(p.x, p.y, p.size + 6, 0, Math.PI * 2);
-            ctx.stroke();
-            ctx.restore();
-        }
-        ctx.font = '26px sans-serif';
-        ctx.fillText('🧙‍♂️', p.x, p.y);
-
-        // 장착한 무기 아이콘 렌더링
-        ctx.font = '18px sans-serif';
-        ctx.fillText(p.weaponIcon, p.x + 16, p.y - 10);
-
-        // 휘두르기 궤적 아크
-        if (p.swingTimer > 0) {
-            ctx.strokeStyle = '#00e5ff';
-            ctx.lineWidth = 4;
-            ctx.beginPath();
-            ctx.arc(p.x, p.y, 45, -Math.PI / 4, Math.PI / 2);
-            ctx.stroke();
-        }
-
-        // 스킬 쿨다운 HUD 표시 (대시 / 검기)
-        ctx.font = 'bold 11px sans-serif';
-        ctx.textAlign = 'left';
-        ctx.fillStyle = p.dashCooldown <= 0 ? '#38bdf8' : '#64748b';
-        ctx.fillText(`[Shift] 대시: ${p.dashCooldown <= 0 ? 'READY' : p.dashCooldown.toFixed(1) + 's'}`, 15, 325);
-        ctx.fillStyle = p.swordBeamCooldown <= 0 ? '#fbbf24' : '#64748b';
-        ctx.fillText(`[E] 검기: ${p.swordBeamCooldown <= 0 ? 'READY' : p.swordBeamCooldown.toFixed(1) + 's'}`, 130, 325);
-        ctx.textAlign = 'center';
-
-        // 데미지 텍스트 렌더링
-        ctx.font = 'bold 14px Cinzel, sans-serif';
-        b.floatingTexts.forEach(ft => {
-            ctx.fillStyle = ft.color;
-            ctx.fillText(ft.text, ft.x, ft.y);
-        });
-    }
-
-    function renderAdventureIdle() {
-        const canvas = document.getElementById('adventure-canvas');
-        if (!canvas) return;
-        const ctx = canvas.getContext('2d');
-        ctx.fillStyle = '#060911';
-        ctx.fillRect(0, 0, 600, 340);
-
-        ctx.font = '40px sans-serif';
-        ctx.textAlign = 'center';
-        ctx.fillText('⚔️', 300, 130);
-
-        ctx.font = 'bold 16px sans-serif';
-        ctx.fillStyle = '#94a3b8';
-        ctx.fillText('모험 출격(START)을 누르면 실시간 전투가 시작됩니다!', 300, 180);
-
-        ctx.font = '13px sans-serif';
-        ctx.fillStyle = '#64748b';
-        ctx.fillText('[WASD] 이동 | [Space] 또는 [클릭] 공격 | 대표 장착 무기 스탯 반영', 300, 215);
-    }
 
     // ------------------------------------------------------------------------
     // 10. CINEMATIC CUTSCENE (SOL'S RNG STYLE)
     // ------------------------------------------------------------------------
 
+    let cutTimer = null;
     function triggerCinematicCutscene(weapon, enhance = 0) {
-        const overlay = document.getElementById('cutscene-overlay');
-        const titleEl = document.getElementById('cs-weapon-name');
-        const rarityEl = document.getElementById('cs-weapon-rarity');
-        const symEl = document.getElementById('cs-weapon-symbol');
-        const glowEl = document.getElementById('cs-glow');
-        const quoteEl = document.getElementById('cs-quote');
-
-        if (!overlay || !titleEl) return;
-
-        titleEl.innerText = `${weapon.name} ${enhance > 0 ? `+${enhance}` : ''}`;
-        titleEl.style.color = weapon.color;
-        rarityEl.innerText = `확률 / Rarity: ${weapon.rarityRate}`;
-        symEl.innerText = weapon.icon;
-        glowEl.style.background = weapon.color;
-        quoteEl.innerText = `"${weapon.lore}"`;
-
-        window.SoundFX.playLegendaryFanfare();
-        overlay.classList.remove('hidden');
-
-        if (particlesInstance) {
-            particlesInstance.spawnCriticalSparks(window.innerWidth / 2, window.innerHeight / 2, weapon.color);
-        }
-
-        const closeCutscene = () => {
-            overlay.classList.add('hidden');
+        const overlay = $('cutscene-overlay');
+        if (overlay.classList.contains('active') || adventureBattleState) return;
+        const show = () => {
+            setText('cs-subtitle', `${TIER_KO[weapon.tier]} 무기`);
+            setText('cs-weapon-name', `${weapon.name}${enhance ? ` +${enhance}` : ''}`);
+            $('cs-weapon-name').style.color = weapon.color;
+            setText('cs-quote', weapon.lore);
         };
-
-        const skipBtn = document.getElementById('cs-skip-btn');
-        if (skipBtn) skipBtn.onclick = closeCutscene;
-        overlay.onclick = closeCutscene;
-
-        setTimeout(closeCutscene, 5000);
+        const close = () => {
+            clearTimeout(cutTimer);
+            overlay.classList.remove('active');
+            overlay.onclick = null;
+            setTimeout(() => window.ForgeScene.cutEnd(), 320);
+        };
+        ['cs-subtitle', 'cs-weapon-name', 'cs-quote'].forEach(id => setText(id, ''));
+        window.ForgeScene.cutStart(weaponIndex(weapon.id), weapon.color, n => {
+            window.SoundFX.playAnvilHit(n === 3);
+            if (n === 3) { show(); window.SoundFX.playLegendaryFanfare(); }
+        });
+        overlay.classList.add('active');
+        cutTimer = setTimeout(close, 5600);
+        overlay.onclick = () => $('cs-weapon-name').textContent ? close() : window.ForgeScene.cutSkip();
     }
 
-    function triggerRuneCutscene(rune) {
-        if (!state.settings.showCutscene) return;
-        const overlay = document.getElementById('cutscene-overlay');
-        const titleEl = document.getElementById('cs-weapon-name');
-        const rarityEl = document.getElementById('cs-weapon-rarity');
-        const symEl = document.getElementById('cs-weapon-symbol');
-        const glowEl = document.getElementById('cs-glow');
-        const quoteEl = document.getElementById('cs-quote');
-
-        if (!overlay || !titleEl) return;
-
-        titleEl.innerText = `${rune.prefix} 인챈트 각인`;
-        titleEl.style.color = rune.color;
-        rarityEl.innerText = rune.desc;
-        symEl.innerText = '🔮';
-        glowEl.style.background = rune.color;
-        quoteEl.innerText = `"고대의 에테르 지혜가 무기에 깃듭니다."`;
-
-        window.SoundFX.playLegendaryFanfare();
-        overlay.classList.remove('hidden');
-
-        const closeCutscene = () => overlay.classList.add('hidden');
-        overlay.onclick = closeCutscene;
-        setTimeout(closeCutscene, 4000);
-    }
 
     // ------------------------------------------------------------------------
     // 11. ITEM DETAIL MODAL
     // ------------------------------------------------------------------------
 
     function showItemModal(uid) {
-        const item = state.inventory.find(i => i.uid === uid);
+        const item = state.inventory.find(i => i.uid === uid), modal = $('item-modal');
         if (!item) return;
-
-        const wDef = window.WEAPONS_DATABASE.find(w => w.id === item.id);
-        const rDef = getRuneDef(item.runeId);
-        const modal = document.getElementById('item-modal');
-        if (!modal) return;
-
-        document.getElementById('modal-tier-badge').innerText = wDef.tier;
-        document.getElementById('modal-tier-badge').style.borderColor = wDef.color;
-        document.getElementById('modal-icon').innerText = wDef.icon;
-        document.getElementById('modal-title').innerText = `${item.runeId ? `${rDef.prefix} ` : ''}${wDef.name} +${item.enhancement}`;
-        document.getElementById('modal-title').style.color = item.runeId ? rDef.color : wDef.color;
-
-        const statsContainer = document.getElementById('modal-stats');
-        const modalGems = (item.gems && item.gems.length > 0)
-            ? item.gems.map(gid => {
-                const g = window.GEMS_DATABASE.find(dbG => dbG.id === gid);
-                return g ? `${g.icon} ${g.name}` : '';
-            }).join(', ')
-            : '장착 보석 없음';
-
-        statsContainer.innerHTML = `
-            <span>공격력: <b style="color:var(--accent-cyan);">${formatNumber(item.power)}</b></span>
-            <span>품질: <b>${item.quality}%</b></span>
-            <span>보너스: <b>${item.enhancement > 0 ? `+${item.enhancement}` : '없음'}</b></span>
-            <span style="grid-column: span 2;">보석: <b style="color:#f59e0b;">${modalGems}</b></span>
-        `;
-
-        document.getElementById('modal-lore').innerText = wDef.lore;
-
-        const actions = document.getElementById('modal-actions');
-        const isEquipped = state.equippedWeaponUid === uid;
-        const price = computeWeaponSalvagePrice(wDef, item.enhancement, item.quality, rDef);
-
-        actions.innerHTML = `
-            <button class="buy-upg-btn" style="flex:1;" id="modal-equip-btn">
-                ${isEquipped ? '✅ 장착 중' : '⚔️ 대표 장착'}
-            </button>
-            <button class="mini-btn" id="modal-lock-btn">
-                ${item.locked ? '🔒 잠금 해제' : '🔓 잠금'}
-            </button>
-            <button class="mini-btn danger" id="modal-salvage-btn" ${item.locked ? 'disabled' : ''}>
-                💰 분해 (+${formatNumber(price)} 🪙)
-            </button>
-        `;
-
-        document.getElementById('modal-equip-btn').onclick = () => {
-            equipWeapon(uid);
-            modal.classList.add('hidden');
-        };
-        document.getElementById('modal-lock-btn').onclick = () => {
-            toggleLockInventoryItem(uid);
-            showItemModal(uid);
-        };
-        document.getElementById('modal-salvage-btn').onclick = () => {
-            salvageInventoryItem(uid);
-            modal.classList.add('hidden');
-        };
-
+        const def = weaponDef(item.id), rune = getRuneDef(item.runeId), equipped = state.equippedWeaponUid === uid;
+        setText('modal-tier-badge', `${TIER_KO[def.tier]} 등급`);
+        setText('modal-title', `${def.name} +${item.enhancement}`);
+        $('modal-title').style.color = def.color;
+        $('modal-icon').style.backgroundPosition = spriteAt('wp', weaponIndex(item.id));
+        const gems = (item.gems || []).map(id => window.GEMS_DATABASE.find(g => g.id === id).name).join(', ');
+        $('modal-stats').innerHTML = [['공격력', formatNumber(item.power)], ['품질', `${item.quality}%`], ['룬', rune ? rune.name : '없음'], ['보석', gems || '없음']].map(([k, v]) => `<div><span>${k}</span><b>${v}</b></div>`).join('');
+        setText('modal-lore', def.lore);
+        $('modal-actions').innerHTML = `<button class="buy" ${equipped ? 'disabled' : ''}>${equipped ? '대표 무기' : '대표로 장착'}</button><button>${item.locked ? '잠금 풀기' : '잠그기'}</button><button class="danger" ${item.locked ? 'disabled' : ''}>분해 +${formatNumber(computeWeaponSalvagePrice(def, item.enhancement, item.quality, rune))}</button>`;
+        const [equip, lock, sell] = $('modal-actions').children, close = () => modal.classList.add('hidden');
+        equip.onclick = () => { equipWeapon(uid); renderInventoryList(); close(); };
+        lock.onclick = () => { toggleLockInventoryItem(uid); showItemModal(uid); };
+        sell.onclick = () => { salvageInventoryItem(uid); close(); };
         modal.classList.remove('hidden');
-        document.getElementById('modal-close-btn').onclick = () => modal.classList.add('hidden');
+        $('modal-close-btn').onclick = close;
+        modal.onclick = e => { if (e.target === modal) close(); };
     }
 
     // ------------------------------------------------------------------------
     // 12. UI RENDERING & COMPONENT SYNC
     // ------------------------------------------------------------------------
 
+    const isPanelOpen = id => $(id).classList.contains('active');
     function updateUI() {
-        // 1. Currencies
-        document.getElementById('disp-gold').innerText = formatNumber(state.gold);
-        document.getElementById('disp-ore').innerText = formatNumber(state.ore);
-        const stageDisp = document.getElementById('disp-stage');
-        if (stageDisp) stageDisp.innerText = (state.adventure ? state.adventure.currentStage : 1);
-        document.getElementById('disp-total-dps').innerText = formatNumber(getMercenaryTotalDPS());
-
-        // 2. Workbench & Current Weapon
-        const wDef = window.WEAPONS_DATABASE.find(w => w.id === state.currentWeaponId);
-        const rDef = getRuneDef(state.activeRuneId);
-        const pwr = computeWeaponItemPower(wDef, state.currentEnhancement, state.currentQuality, rDef);
-        const salvagePrice = computeWeaponSalvagePrice(wDef, state.currentEnhancement, state.currentQuality, rDef);
-
-        const nameEl = document.getElementById('weapon-name');
-        nameEl.innerText = `${rDef ? `${rDef.prefix} ` : ''}${wDef.name} ${state.currentEnhancement > 0 ? `+${state.currentEnhancement}` : ''}`;
-        nameEl.style.color = rDef ? rDef.color : wDef.color;
-
-        document.getElementById('weapon-icon').innerText = wDef.icon;
-        document.getElementById('weapon-tier-badge').innerText = wDef.tier;
-        document.getElementById('weapon-tier-badge').style.borderColor = wDef.color;
-        document.getElementById('weapon-power').innerText = formatNumber(pwr);
-        document.getElementById('weapon-quality').innerText = `${state.currentQuality}%`;
-        document.getElementById('weapon-rarity-rate').innerText = wDef.rarityRate;
-        document.getElementById('weapon-enhance').innerText = `+${state.currentEnhancement}`;
-        const advMult = getAdventureBuffMultiplier();
-        document.getElementById('weapon-multiplier').innerText = `x${advMult.toFixed(2)} 모험 버프 배수`;
-
-        const statusBadge = document.getElementById('weapon-status-badge');
-        if (state.isCraftingComplete) {
-            statusBadge.innerText = '✨ 제련 완료! (보관/분해 가능)';
-            statusBadge.className = 'weapon-status-badge ready';
-        } else {
-            statusBadge.innerText = '🔨 제련 진행 중...';
-            statusBadge.className = 'weapon-status-badge';
-        }
-
-        // 3. Progress bar
+        setText('disp-gold', formatNumber(state.gold));
+        setText('disp-ore', formatNumber(state.ore));
+        setText('disp-stage', state.adventure.currentStage);
+        setText('disp-total-dps', formatNumber(getMercenaryTotalDPS()));
         const pct = Math.min(100, Math.floor(state.forgeProgress));
-        document.getElementById('forge-pct').innerText = `${pct}%`;
-        document.getElementById('forge-bar').style.width = `${pct}%`;
-        document.getElementById('anvil-power-hint').innerText = `+${getHammerProgressPerHit()}% per hit`;
-
-        // 4. Action Buttons (Fix money duplication bug by checking state.isCraftingComplete)
-        const claimBtn = document.getElementById('claim-to-inv-btn');
-        const salvageBtn = document.getElementById('equip-or-sell-btn');
-
-        claimBtn.disabled = !state.isCraftingComplete;
-        salvageBtn.disabled = !state.isCraftingComplete;
-        document.getElementById('salvage-gold-preview').innerText = formatNumber(salvagePrice);
-
-        // 5. Rune altar preview
-        const selector = document.getElementById('rune-target-select');
-        const selectedUid = selector ? selector.value : 'current';
-        let targetRuneDef = rDef;
-
-        if (selectedUid && selectedUid !== 'current') {
-            const targetItem = state.inventory.find(i => i.uid === selectedUid);
-            if (targetItem) {
-                targetRuneDef = getRuneDef(targetItem.runeId);
-            }
+        setText('forge-pct', `${pct}%`);
+        $('forge-bar').style.width = `${pct}%`;
+        setText('anvil-power-hint', `+${getHammerProgressPerHit()}%`);
+        window.ForgeScene.setProgress(pct / 100);
+        const equipped = getEquippedWeapon();
+        window.ForgeScene.setEquipped(equipped ? weaponIndex(equipped.id) : -1);
+        $('weapon-icon').classList.toggle('none', !lastForged);
+        if (lastForged) {
+            const def = weaponDef(lastForged.id);
+            setText('weapon-tier', `${TIER_KO[def.tier]} 등급`);
+            $('weapon-tier').style.color = $('weapon-name').style.color = def.color;
+            setText('weapon-name', `${def.name}${lastForged.enhancement ? ` +${lastForged.enhancement}` : ''}`);
+            setText('weapon-stats', `공격력 ${formatNumber(lastForged.power)}, 품질 ${lastForged.quality}%`);
+            $('weapon-icon').style.backgroundPosition = spriteAt('wp', weaponIndex(lastForged.id));
         }
-
-        if (targetRuneDef) {
-            document.getElementById('active-rune-name').innerText = targetRuneDef.name;
-            document.getElementById('active-rune-name').style.color = targetRuneDef.color;
-            document.getElementById('active-rune-desc').innerText = targetRuneDef.desc;
-        } else {
-            document.getElementById('active-rune-name').innerText = '각인된 룬 없음';
-            document.getElementById('active-rune-name').style.color = '#fff';
-            document.getElementById('active-rune-desc').innerText = '에테르 광석 50개를 소모해 고대 룬을 추출하세요.';
+        setText('inv-count-badge', `${state.inventory.length}/${state.maxInventorySlots}`);
+        $('nav-orders').classList.toggle('ready', state.orders.some(o => o.now >= o.goal));
+        if (isPanelOpen('tab-upgrades')) updateUpgradeButtonsState();
+        if (isPanelOpen('tab-expedition')) updateDungeonButtonsState();
+        if (isPanelOpen('tab-blacksmith')) updateBlacksmithUI();
+        if (isPanelOpen('tab-runes')) updateRuneUI();
+        if (isPanelOpen('tab-orders')) {
+            const signature = JSON.stringify(state.orders);
+            if ($('orders-list').dataset.signature !== signature) { $('orders-list').dataset.signature = signature; renderOrders(); }
         }
-        document.getElementById('roll-rune-btn').disabled = state.ore < 50;
+    }
 
-        // 6. Upgrades Button State (DOM을 파괴하지 않고 disabled/텍스트 상태만 갱신)
-        updateUpgradeButtonsState();
-
-        // 7. Dungeons Button State
-        updateDungeonButtonsState();
-
-        // 8. Blacksmith UI State (실시간 재화 상태 및 버튼 갱신)
-        updateBlacksmithUI();
+    function updateRuneUI() {
+        const item = state.inventory.find(i => i.uid === $('rune-target-select').value), rune = getRuneDef(item ? item.runeId : state.activeRuneId);
+        setText('active-rune-name', rune ? rune.name : '새겨진 룬 없음');
+        $('active-rune-name').style.color = rune ? rune.color : '';
+        setText('active-rune-desc', rune ? rune.desc : '룬을 새기면 공격력이 크게 오릅니다.');
+        $('active-rune-icon').style.backgroundPosition = spriteAt('ui', rune ? UI.rune + window.RUNES_DATABASE.indexOf(rune) : UI.order);
+        $('roll-rune-btn').disabled = state.ore < 50;
     }
 
     // ------------------------------------------------------------------------
     // 13. DYNAMIC COMPONENT RENDERERS
     // ------------------------------------------------------------------------
 
+    // 다음에 살 수 있는 시설 두 개까지만 미리 보여 준다
     function renderUpgradesList() {
-        const container = document.getElementById('upgrades-list');
-        if (!container) return;
-        container.innerHTML = '';
-
-        window.UPGRADES_DATABASE.forEach(def => {
-            const currentLvl = state.upgrades[def.id] || 0;
-            const cost = Math.floor(def.baseCost * Math.pow(def.costMul, currentLvl));
-            const isMax = currentLvl >= def.maxLevel;
-            const canAfford = state.gold >= cost && !isMax;
-
-            const card = document.createElement('div');
-            card.className = `upgrade-card ${isMax ? 'locked' : ''}`;
-            card.id = `upg-card-${def.id}`;
-            card.innerHTML = `
-                <div class="upg-info">
-                    <span class="upg-title">${def.title}</span>
-                    <span class="upg-desc">${def.desc}</span>
-                    <span class="upg-level" id="upg-lvl-${def.id}">레벨: ${currentLvl} / ${def.maxLevel}</span>
-                </div>
-                <button class="buy-upg-btn" id="upg-btn-${def.id}" data-id="${def.id}" ${canAfford ? '' : 'disabled'}>
-                    ${isMax ? 'MAXED' : `${formatNumber(cost)} 🪙`}
-                </button>
-            `;
-
-            container.appendChild(card);
-        });
+        const list = window.UPGRADES_DATABASE, reach = list.reduce((n, d, i) => (state.upgrades[d.id] > 0 || state.gold >= d.baseCost * 0.5 ? i : n), 0) + 2;
+        $('upgrades-list').dataset.reach = reach;
+        $('upgrades-list').innerHTML = list.slice(0, reach + 1).map((def, i) => `<div class="card-row">${sprite('ui', UI.upgrade + i)}<div class="grow"><b>${def.title} <span class="lv" id="upg-lvl-${def.id}"></span></b><small>${def.desc}</small></div><button class="buy buy-upg-btn" id="upg-btn-${def.id}" data-id="${def.id}"></button></div>`).join('');
+        updateUpgradeButtonsState();
     }
 
-    // 매 프레임 DOM 파괴 없이 버튼 활성화/비활성화 상태만 효율적으로 업데이트
     function updateUpgradeButtonsState() {
-        window.UPGRADES_DATABASE.forEach(def => {
-            const btn = document.getElementById(`upg-btn-${def.id}`);
-            const lvlEl = document.getElementById(`upg-lvl-${def.id}`);
-            if (!btn) return;
-
-            const currentLvl = state.upgrades[def.id] || 0;
-            const cost = Math.floor(def.baseCost * Math.pow(def.costMul, currentLvl));
-            const isMax = currentLvl >= def.maxLevel;
-            const canAfford = state.gold >= cost && !isMax;
-
-            btn.disabled = !canAfford;
-            if (isMax) {
-                btn.innerText = 'MAXED';
-            } else {
-                btn.innerText = `${formatNumber(cost)} 🪙`;
+        window.UPGRADES_DATABASE.forEach((def, i) => {
+            const level = state.upgrades[def.id] || 0, cost = Math.floor(def.baseCost * Math.pow(def.costMul, level)), isMax = level >= def.maxLevel, btn = $(`upg-btn-${def.id}`);
+            if (!btn) {
+                if (state.gold >= def.baseCost * 0.5 && i <= Number($('upgrades-list').dataset.reach) + 2) renderUpgradesList();
+                return;
             }
-            if (lvlEl) {
-                lvlEl.innerText = `레벨: ${currentLvl} / ${def.maxLevel}`;
-            }
+            btn.disabled = isMax || state.gold < cost;
+            setText(btn.id, isMax ? '최고' : formatNumber(cost));
+            setText(`upg-lvl-${def.id}`, `${level} / ${def.maxLevel}`);
         });
     }
 
     function renderInventoryList() {
-        const grid = document.getElementById('inventory-grid');
-        const badge = document.getElementById('inv-count-badge');
-        const eqDisplay = document.getElementById('equipped-weapon-display');
-        if (!grid || !badge) return;
-
-        badge.innerText = `${state.inventory.length}/${state.maxInventorySlots}`;
-
-        // 정렬 기준
-        const sortSelect = document.getElementById('inv-sort-select');
-        const sortBy = sortSelect ? sortSelect.value : 'power';
-
-        let sortedItems = [...state.inventory];
-        sortedItems.sort((a, b) => {
-            if (sortBy === 'power') return b.power - a.power;
-            if (sortBy === 'enhance') return b.enhancement - a.enhancement;
-            if (sortBy === 'recent') return b.forgedAt - a.forgedAt;
-            if (sortBy === 'tier') {
-                const tierOrder = { Common: 1, Uncommon: 2, Rare: 3, Epic: 4, Legendary: 5, Mythic: 6, Godly: 7 };
-                const aDef = window.WEAPONS_DATABASE.find(w => w.id === a.id);
-                const bDef = window.WEAPONS_DATABASE.find(w => w.id === b.id);
-                return (tierOrder[bDef ? bDef.tier : 'Common'] || 0) - (tierOrder[aDef ? aDef.tier : 'Common'] || 0);
-            }
-            return 0;
-        });
-
-        grid.innerHTML = '';
-        if (sortedItems.length === 0) {
-            grid.innerHTML = '<div style="grid-column: 1/-1; text-align: center; color: #666; padding: 30px;">보관된 무기가 없습니다. 제련을 완료하고 보관하세요!</div>';
-        } else {
-            sortedItems.forEach(item => {
-                const wDef = window.WEAPONS_DATABASE.find(w => w.id === item.id);
-                const rDef = getRuneDef(item.runeId);
-                const isEquipped = state.equippedWeaponUid === item.uid;
-
-                const slot = document.createElement('div');
-                slot.className = `inv-slot ${isEquipped ? 'equipped' : ''}`;
-                slot.style.borderColor = rDef ? rDef.color : (wDef ? wDef.color : '#fff');
-                const price = computeWeaponSalvagePrice(wDef, item.enhancement, item.quality, rDef);
-                const gemIcons = (item.gems && item.gems.length > 0)
-                    ? item.gems.map(gid => {
-                        const g = window.GEMS_DATABASE.find(dbG => dbG.id === gid);
-                        return g ? g.icon : '';
-                    }).join('')
-                    : '';
-
-                slot.innerHTML = `
-                    <div class="inv-icon">${wDef ? wDef.icon : '🗡️'}</div>
-                    <div class="inv-name" style="color:${rDef ? rDef.color : (wDef ? wDef.color : '#fff')}">
-                        ${item.enhancement > 0 ? `+${item.enhancement} ` : ''}${wDef ? wDef.name : 'Unknown'}
-                    </div>
-                    ${gemIcons ? `<div style="font-size:0.75rem; margin-bottom:2px;">${gemIcons}</div>` : ''}
-                    <div class="inv-power">⚡ ${formatNumber(item.power)}</div>
-                    <div class="inv-slot-actions">
-                        <button class="inv-action-btn lock ${item.locked ? 'is-locked' : ''}" title="${item.locked ? '잠금 해제' : '잠금'}">
-                            ${item.locked ? '🔒' : '🔓'}
-                        </button>
-                        <button class="inv-action-btn sell" title="즉시 분해 (+${formatNumber(price)} 🪙)" ${item.locked ? 'disabled style="opacity:0.4; cursor:not-allowed;"' : ''}>
-                            💰 판매
-                        </button>
-                    </div>
-                `;
-
-                // 슬롯 자체를 누르면 상세 모달 표시 (버튼 제외)
-                slot.addEventListener('click', (e) => {
-                    if (e.target.closest('.inv-action-btn')) return;
-                    showItemModal(item.uid);
-                });
-
-                // 잠금 토글 버튼 이벤트
-                const lockBtn = slot.querySelector('.inv-action-btn.lock');
-                if (lockBtn) {
-                    lockBtn.addEventListener('click', (e) => {
-                        e.stopPropagation();
-                        toggleLockInventoryItem(item.uid);
-                    });
-                }
-
-                // 즉시 판매 버튼 이벤트
-                const sellBtn = slot.querySelector('.inv-action-btn.sell');
-                if (sellBtn && !item.locked) {
-                    sellBtn.addEventListener('click', (e) => {
-                        e.stopPropagation();
-                        salvageInventoryItem(item.uid);
-                    });
-                }
-
-                grid.appendChild(slot);
-            });
-        }
-
-        // 장착된 대표 무기 카드 표시
-        const equippedItem = getEquippedWeapon();
-        if (equippedItem && eqDisplay) {
-            const wDef = window.WEAPONS_DATABASE.find(w => w.id === equippedItem.id);
-            const rDef = getRuneDef(equippedItem.runeId);
-            const eqGemIcons = (equippedItem.gems && equippedItem.gems.length > 0)
-                ? equippedItem.gems.map(gid => {
-                    const g = window.GEMS_DATABASE.find(dbG => dbG.id === gid);
-                    return g ? g.icon : '';
-                }).join(' ')
-                : '없음';
-
-            eqDisplay.innerHTML = `
-                <div style="display:flex; align-items:center; gap:12px;">
-                    <span style="font-size:2.2rem;">${wDef ? wDef.icon : '🗡️'}</span>
-                    <div>
-                        <div style="font-weight:800; font-size:1rem; color:${rDef ? rDef.color : wDef.color}">
-                            ${rDef ? `[${rDef.name}] ` : ''}${wDef.name} +${equippedItem.enhancement}
-                        </div>
-                        <div style="font-size:0.78rem; color:#aaa;">
-                            공격력: <b style="color:var(--accent-cyan);">${formatNumber(equippedItem.power)}</b> | 품질: <b>${equippedItem.quality}%</b> | 보석: <b>${eqGemIcons}</b>
-                        </div>
-                    </div>
-                </div>
-                <button class="mini-btn" id="unequip-active-btn">장착 해제</button>
-            `;
-            const unequipBtn = document.getElementById('unequip-active-btn');
-            if (unequipBtn) {
-                unequipBtn.onclick = () => {
-                    state.equippedWeaponUid = null;
-                    updateUI();
-                    autoSave();
-                };
-            }
-        } else if (eqDisplay) {
-            eqDisplay.innerHTML = '<span class="none-text">장착된 대표 무기가 없습니다. 인벤토리에서 무기를 선택하여 장착하세요.</span>';
-        }
+        const sortBy = $('inv-sort-select').value, tier = item => TIER_ORDER[weaponDef(item.id).tier];
+        const items = [...state.inventory].sort((a, b) => sortBy === 'enhance' ? b.enhancement - a.enhancement : sortBy === 'recent' ? b.forgedAt - a.forgedAt : sortBy === 'tier' ? tier(b) - tier(a) || b.power - a.power : b.power - a.power);
+        $('inventory-grid').innerHTML = items.map(item => {
+            const def = weaponDef(item.id), rune = getRuneDef(item.runeId), gems = (item.gems || []).map(id => sprite('ui', UI.gem + window.GEMS_DATABASE.findIndex(g => g.id === id), 'tiny')).join('');
+            return `<button class="slot ${item.uid === state.equippedWeaponUid ? 'equipped' : ''}" data-uid="${item.uid}" style="--c:${def.color}">${item.enhancement ? `<em>+${item.enhancement}</em>` : ''}${item.locked ? sprite('ui', UI.lock, 'half lock') : ''}${sprite('wp', weaponIndex(item.id))}<span class="gems">${gems}</span><b>${def.name}</b><small>${formatNumber(item.power)}</small>${rune ? `<small style="color:${rune.color}">${rune.name}</small>` : ''}</button>`;
+        }).join('') || '<div class="empty">가방이 비었습니다. 모루를 두드려 무기를 만드세요.</div>';
+        const item = getEquippedWeapon(), def = item && weaponDef(item.id), rune = item && getRuneDef(item.runeId);
+        $('equipped-weapon-display').innerHTML = item ? `<div class="card-row">${sprite('wp', weaponIndex(item.id))}<div class="grow"><small>대표 무기</small><b style="color:${def.color}">${def.name} +${item.enhancement}</b><small>공격력 ${formatNumber(item.power)}${rune ? `, ${rune.name}` : ''}</small></div></div>` : '';
+        setText('inv-count-badge', `${state.inventory.length}/${state.maxInventorySlots}`);
     }
 
     function renderCodexList() {
-        const grid = document.getElementById('codex-grid');
-        const badge = document.getElementById('codex-count-badge');
-        const pctEl = document.getElementById('codex-completion-pct');
-        if (!grid || !badge) return;
-
-        const allWeapons = window.WEAPONS_DATABASE;
-        const totalWeaponsCount = allWeapons.length;
-        const discoveredCount = Object.keys(state.codex).length;
-        const pct = Math.floor((discoveredCount / totalWeaponsCount) * 100);
-
-        badge.innerText = `${discoveredCount}/${totalWeaponsCount}`;
-        if (pctEl) pctEl.innerText = `${pct}% (+${discoveredCount * 2}% 보너스)`;
-
-        grid.innerHTML = '';
-        allWeapons.forEach(w => {
-            const record = state.codex[w.id];
-            const isUnlocked = !!record;
-
-            const card = document.createElement('div');
-            card.className = `codex-card ${isUnlocked ? '' : 'locked'}`;
-            card.style.borderColor = isUnlocked ? w.color : 'rgba(255,255,255,0.08)';
-
-            if (isUnlocked) {
-                card.innerHTML = `
-                    <div class="codex-icon">${w.icon}</div>
-                    <div class="codex-name" style="color:${w.color};">${w.name}</div>
-                    <div class="codex-tier" style="color:${w.color};">${w.tier} (1/${w.rarityRate})</div>
-                    <div class="codex-lore">${w.lore}</div>
-                    <div class="codex-bonus">제련 횟수: ${record.timesForged}회 | 최고 강화: +${record.maxEnhance}</div>
-                `;
-            } else {
-                card.innerHTML = `
-                    <div class="codex-icon">❓</div>
-                    <div class="codex-name" style="color:#666;">미지의 무기</div>
-                    <div class="codex-tier" style="color:#555;">${w.tier}</div>
-                    <div class="codex-lore">아직 모루에서 제련하지 않은 비밀 무기입니다. 망치질을 계속하세요.</div>
-                `;
-            }
-
-            grid.appendChild(card);
-        });
+        const all = window.WEAPONS_DATABASE, found = Object.keys(state.codex).length;
+        $('codex-head').innerHTML = `발견 ${found} / ${all.length}, 공격력 +${Math.round((getCodexBonusMultiplier() - 1) * 100)}%<small>같은 무기를 10, 100, 1,000번 만들면 별을 얻습니다</small>`;
+        $('codex-grid').innerHTML = all.map((w, i) => `<button data-i="${i}" class="${state.codex[w.id] ? '' : 'unk'}" ${state.codex[w.id] ? `style="--c:${w.color}"` : ''} aria-label="${state.codex[w.id] ? w.name : '미발견'}">${sprite('wp', i)}<span>${''.repeat(starsOf(state.codex[w.id]))}</span></button>`).join('');
+    }
+    // 지금 시설로 실제로 나올 확률
+    function realChance(target) {
+        const weight = w => w.weight * (w.tier === 'Common' ? 1 : getCelestialDestinyMult() * (w.tier === 'Uncommon' ? 1 : getAncientWhisperMult()));
+        return weight(target) / window.WEAPONS_DATABASE.reduce((n, w) => n + weight(w), 0);
+    }
+    function showCodexInfo(i) {
+        const w = window.WEAPONS_DATABASE[i], record = state.codex[w.id], odds = Math.max(1, Math.round(1 / realChance(w))).toLocaleString(), box = $('codex-info');
+        box.innerHTML = '<b></b><span></span>';
+        box.firstChild.textContent = record ? `${w.name} (${TIER_KO[w.tier]})` : `??? (${TIER_KO[w.tier]})`;
+        box.firstChild.style.color = w.color;
+        box.lastChild.textContent = record ? `${w.lore} ${record.timesForged.toLocaleString()}번 제작, 최고 +${record.maxEnhance}, 현재 확률 1/${odds}` : `아직 만들지 못한 무기입니다. 현재 확률 1/${odds}`;
     }
 
     function renderDungeonsList() {
-        const container = document.getElementById('dungeon-list');
-        if (!container) return;
-        container.innerHTML = '';
-
-        const currentDPS = getMercenaryTotalDPS();
-        let totalGoldPerSec = 0;
-        let totalOrePerSec = 0;
-
-        window.DUNGEONS_DATABASE.forEach(d => {
-            const isUnlocked = (state.dungeons[d.id] || 0) > 0;
-            const canAfford = state.gold >= d.cost && currentDPS >= d.reqPower;
-
-            if (isUnlocked) {
-                totalGoldPerSec += d.goldPerSec;
-                totalOrePerSec += d.orePerSec;
-            }
-
-            const card = document.createElement('div');
-            card.className = `upgrade-card ${isUnlocked ? 'unlocked' : ''}`;
-            card.id = `dungeon-card-${d.id}`;
-            card.innerHTML = `
-                <div class="upg-info">
-                    <span class="upg-title" id="dungeon-title-${d.id}">${d.name} ${isUnlocked ? '⚔️ [원정 중]' : '🔒'}</span>
-                    <span class="upg-desc">${d.desc}</span>
-                    <span class="upg-level">요구 전투력: ${formatNumber(d.reqPower)} | 수익: +${formatNumber(d.goldPerSec)} Gold/s, +${d.orePerSec} Ore/s</span>
-                </div>
-                <div id="dungeon-action-${d.id}">
-                    ${isUnlocked ? '<span style="color:#00ffaa; font-weight:800; font-size:0.85rem;">탐험 가동 중</span>' : `
-                        <button class="buy-upg-btn" id="dungeon-btn-${d.id}" data-id="${d.id}" ${canAfford ? '' : 'disabled'}>
-                            해금: ${formatNumber(d.cost)} 🪙
-                        </button>
-                    `}
-                </div>
-            `;
-
-            container.appendChild(card);
-        });
-
-        document.getElementById('exp-total-dps').innerText = formatNumber(currentDPS);
-        document.getElementById('exp-passive-income').innerText = `+${formatNumber(totalGoldPerSec)} Gold/s`;
-        document.getElementById('exp-passive-ore').innerText = `+${totalOrePerSec.toFixed(1)} Ore/s`;
+        const opened = window.DUNGEONS_DATABASE.filter(d => state.dungeons[d.id] > 0).length;
+        $('dungeon-list').dataset.opened = opened;
+        $('dungeon-list').innerHTML = window.DUNGEONS_DATABASE.slice(0, opened + 2).map((d, i) => `<div class="card-row ${state.dungeons[d.id] > 0 ? '' : 'off'}">${sprite('ui', UI.dungeon + i)}<div class="grow"><b>${d.name} <span class="lv" id="dungeon-lv-${d.id}"></span></b><small>${d.desc}</small><small class="cy" id="dungeon-out-${d.id}"></small></div><button class="buy buy-upg-btn" id="dungeon-btn-${d.id}" data-id="${d.id}"></button></div>`).join('');
+        updateDungeonButtonsState();
     }
 
-    // 매 프레임 던전 버튼 활성화 상태 및 합산 통계만 갱신
     function updateDungeonButtonsState() {
-        const currentDPS = getMercenaryTotalDPS();
-        let totalGoldPerSec = 0;
-        let totalOrePerSec = 0;
-
+        if (Number($('dungeon-list').dataset.opened) !== window.DUNGEONS_DATABASE.filter(d => state.dungeons[d.id] > 0).length) return renderDungeonsList();
+        const power = getMercenaryTotalDPS(), income = getPassiveIncome();
         window.DUNGEONS_DATABASE.forEach(d => {
-            const isUnlocked = (state.dungeons[d.id] || 0) > 0;
-            const canAfford = state.gold >= d.cost && currentDPS >= d.reqPower;
-
-            if (isUnlocked) {
-                totalGoldPerSec += d.goldPerSec;
-                totalOrePerSec += d.orePerSec;
-            }
-
-            const btn = document.getElementById(`dungeon-btn-${d.id}`);
-            if (btn && !isUnlocked) {
-                btn.disabled = !canAfford;
-            }
+            const btn = $(`dungeon-btn-${d.id}`), level = state.dungeons[d.id] || 0, cost = dungeonCost(d, level), ready = level > 0 || power >= d.reqPower;
+            if (!btn) return;
+            btn.disabled = !ready || state.gold < cost;
+            setText(btn.id, formatNumber(cost));
+            setText(`dungeon-lv-${d.id}`, level ? `${level}단계` : '');
+            setText(`dungeon-out-${d.id}`, ready ? `초당 골드 ${formatNumber(d.goldPerSec * dungeonYield(Math.max(1, level)))}, 광석 ${(d.orePerSec * Math.sqrt(dungeonYield(Math.max(1, level)))).toFixed(2)}` : `전투력 ${formatNumber(d.reqPower)} 필요`);
         });
-
-        const dpsEl = document.getElementById('exp-total-dps');
-        const incEl = document.getElementById('exp-passive-income');
-        const oreEl = document.getElementById('exp-passive-ore');
-        if (dpsEl) dpsEl.innerText = formatNumber(currentDPS);
-        if (incEl) incEl.innerText = `+${formatNumber(totalGoldPerSec)} Gold/s`;
-        if (oreEl) oreEl.innerText = `+${totalOrePerSec.toFixed(1)} Ore/s`;
+        setText('exp-passive-income', `골드 ${formatNumber(income.gold)}`);
+        setText('exp-passive-ore', `광석 ${income.ore.toFixed(1)}`);
     }
 
     // ------------------------------------------------------------------------
@@ -2720,8 +1972,17 @@
                 state.inventory = Array.isArray(parsed.inventory) ? parsed.inventory : [];
                 state.settings = Object.assign({}, defaultState.settings, parsed.settings || {});
                 state.autoFilter = Object.assign({}, defaultState.autoFilter, parsed.autoFilter || {});
+                state.gems = Object.assign({}, defaultState.gems, parsed.gems || {});
+                state.orders = Array.isArray(parsed.orders) ? parsed.orders : [];
                 state.adventure = Object.assign({}, defaultState.adventure, parsed.adventure || {});
-                showToast('💾 저장된 게임 데이터를 성공적으로 불러왔습니다!', 'info');
+                state.isCraftingComplete = false;
+                refreshWeaponPowers();
+                const away = Math.min(8 * 3600, (Date.now() - (parsed.lastSaveTimestamp || Date.now())) / 1000), income = getPassiveIncome();
+                if (away > 60 && income.gold > 0) {
+                    state.gold += income.gold * away / 2;
+                    state.ore += income.ore * away / 2;
+                    showToast(`자리를 비운 ${away >= 3600 ? `${(away / 3600).toFixed(1)}시간` : `${Math.round(away / 60)}분`} 동안 원정대가 골드 ${formatNumber(income.gold * away / 2)}, 광석 ${formatNumber(income.ore * away / 2)}을 모았습니다`, 'success');
+                }
             }
         } catch (e) {
             console.error('Load failed:', e);
@@ -2729,7 +1990,7 @@
     }
 
     function hardResetGame() {
-        if (!confirm('⚠️ 정말로 모든 진행 상황을 완전히 삭제하고 초기화하시겠습니까?')) return;
+        if (!confirm('정말로 모든 진행 상황을 완전히 삭제하고 초기화하시겠습니까?')) return;
         if (!confirm('경고: 복구할 수 없습니다. 모든 무기와 도감 기록이 사라집니다.')) return;
 
         localStorage.removeItem(SAVE_KEY);
@@ -2742,32 +2003,19 @@
 
     let lastTickTime = performance.now();
     let autoHammerAccumulator = 0;
+    let lastUiTime = 0;
 
     function gameLoop(currentTime) {
         const dt = (currentTime - lastTickTime) / 1000;
         lastTickTime = currentTime;
 
-        // 원정대 초당 자동 생산
-        let passiveGold = 0;
-        let passiveOre = 0;
-        const infMult = getInfiniteSingularityMult();
-        window.DUNGEONS_DATABASE.forEach(d => {
-            if ((state.dungeons[d.id] || 0) > 0) {
-                passiveGold += d.goldPerSec * infMult;
-                passiveOre += d.orePerSec;
-            }
-        });
-
-        // 룬 버프 효과 (에테르의 룬 초당 +1 광석)
-        if (state.activeRuneId === 'r_ether') {
-            passiveOre += 1.0;
-        }
-
-        if (passiveGold > 0) state.gold += passiveGold * dt;
-        if (passiveOre > 0) state.ore += passiveOre * dt;
+        // 원정대 초당 자동 생산 (화면이 꺼져 있던 시간은 절반만)
+        const income = getPassiveIncome(), passiveTime = dt > 5 ? Math.min(8 * 3600, dt) / 2 : dt;
+        if (income.gold > 0) earnGold(income.gold * passiveTime);
+        state.ore += income.ore * passiveTime;
 
         // 자동 풀무질 타격 (Auto Hammer - 토글이 ON일 때만 작동)
-        if (state.settings.autoHammer) {
+        if (state.settings.autoHammer && !adventureBattleState) {
             autoHammerAccumulator += dt;
             const interval = getAutoBellowsInterval();
             if (autoHammerAccumulator >= interval) {
@@ -2778,7 +2026,10 @@
             autoHammerAccumulator = 0; // OFF일 때는 누적 타이머 리셋
         }
 
-        updateUI();
+        if (currentTime - lastUiTime > 100) {
+            lastUiTime = currentTime;
+            updateUI();
+        }
         requestAnimationFrame(gameLoop);
     }
 
@@ -2787,48 +2038,19 @@
     // ------------------------------------------------------------------------
 
     window.addEventListener('DOMContentLoaded', () => {
-        particlesInstance = new window.ParticleEngine('particle-canvas');
-
         // 1. 세이브 데이터 로드
         loadGame();
+        fillOrders();
 
         // 2. 모루 타격
         const anvilBtn = document.getElementById('anvil-btn');
         if (anvilBtn) {
-            anvilBtn.addEventListener('click', (e) => strikeAnvil(e));
+            anvilBtn.addEventListener('pointerdown', () => strikeAnvil());
+            anvilBtn.addEventListener('click', e => { if (e.detail === 0) strikeAnvil(); }); // 키보드로 눌렀을 때
         }
 
-        // 3. 인벤토리 보관 & 분해 버튼
-        const claimBtn = document.getElementById('claim-to-inv-btn');
-        if (claimBtn) {
-            claimBtn.addEventListener('click', claimCurrentWeaponToInventory);
-        }
-
-        const salvageBtn = document.getElementById('equip-or-sell-btn');
-        if (salvageBtn) {
-            salvageBtn.addEventListener('click', salvageCurrentWeapon);
-        }
-
-        // 4. 자동 망치질 토글
-        const autoHammerBtn = document.getElementById('auto-hammer-btn');
-        if (autoHammerBtn) {
-            const updateAutoHammerBtnUI = () => {
-                const statusSpan = document.getElementById('auto-hammer-status');
-                if (statusSpan) {
-                    statusSpan.innerText = state.settings.autoHammer ? 'ON' : 'OFF';
-                    statusSpan.style.color = state.settings.autoHammer ? '#00ffaa' : '#ff5555';
-                }
-            };
-            updateAutoHammerBtnUI();
-
-            autoHammerBtn.addEventListener('click', () => {
-                state.settings.autoHammer = !state.settings.autoHammer;
-                autoHammerAccumulator = 0;
-                updateAutoHammerBtnUI();
-                showToast(state.settings.autoHammer ? '🤖 자동 망치질(Auto Hammer) 활성화!' : '⏸️ 자동 망치질(Auto Hammer) 정지', 'info');
-                autoSave();
-            });
-        }
+        $('auto-hammer').checked = state.settings.autoHammer;
+        $('auto-hammer').onchange = e => { state.settings.autoHammer = e.target.checked; autoHammerAccumulator = 0; autoSave(); };
 
         // 5. 룬 인챈트
         const rollRuneBtn = document.getElementById('roll-rune-btn');
@@ -2848,66 +2070,21 @@
             });
         }
 
-        // 7. 상단 헤더 컨트롤
-        const craftToastToggleBtn = document.getElementById('toggle-craft-toast-btn');
-        if (craftToastToggleBtn) {
-            const updateToastBtnUI = () => {
-                const textEl = document.getElementById('craft-toast-status-text');
-                if (state.settings.showCraftToast) {
-                    craftToastToggleBtn.className = 'hud-pill-btn active';
-                    if (textEl) textEl.innerText = 'ON';
-                } else {
-                    craftToastToggleBtn.className = 'hud-pill-btn muted';
-                    if (textEl) textEl.innerText = 'OFF';
-                }
+        // 7. 설정
+        for (const [id, key] of [['set-toast', 'showCraftToast'], ['set-cutscene', 'showCutscene'], ['set-sound', 'sound']]) {
+            $(id).checked = state.settings[key] !== false;
+            $(id).onchange = e => {
+                state.settings[key] = e.target.checked;
+                if (key === 'sound' && window.SoundFX.toggleMute() === e.target.checked) window.SoundFX.toggleMute();
+                autoSave();
             };
-            updateToastBtnUI();
-
-            craftToastToggleBtn.addEventListener('click', () => {
-                state.settings.showCraftToast = !state.settings.showCraftToast;
-                updateToastBtnUI();
-                showToast(state.settings.showCraftToast ? '🔔 장비 획득/제련 알림 팝업이 켜졌습니다.' : '🔕 장비 획득/제련 알림 팝업을 껐습니다. (조용히 플레이)', 'info');
-                autoSave();
-            });
         }
-
-        const cutsceneToggleBtn = document.getElementById('toggle-cutscene-btn');
-        if (cutsceneToggleBtn) {
-            const updateCutsceneBtnUI = () => {
-                const textEl = document.getElementById('cutscene-status-text');
-                if (state.settings.showCutscene) {
-                    cutsceneToggleBtn.className = 'hud-pill-btn active';
-                    if (textEl) textEl.innerText = 'ON';
-                } else {
-                    cutsceneToggleBtn.className = 'hud-pill-btn muted';
-                    if (textEl) textEl.innerText = 'OFF';
-                }
-            };
-            updateCutsceneBtnUI();
-
-            cutsceneToggleBtn.addEventListener('click', () => {
-                state.settings.showCutscene = !state.settings.showCutscene;
-                updateCutsceneBtnUI();
-                showToast(state.settings.showCutscene ? '🎬 고등급 컷신 팝업을 표시합니다.' : '⚡ 컷신 팝업을 건너뛰고 빠른 제작 모드로 전환합니다.', 'info');
-                autoSave();
-            });
-        }
-
-        const saveBtn = document.getElementById('save-btn');
-        if (saveBtn) {
-            saveBtn.addEventListener('click', () => {
-                autoSave();
-                showToast('💾 수동 저장 완료!', 'success');
-            });
-        }
-
-        const soundBtn = document.getElementById('sound-btn');
-        if (soundBtn) {
-            soundBtn.addEventListener('click', () => {
-                const muted = window.SoundFX.toggleMute();
-                showToast(muted ? '🔇 음소거되었습니다.' : '🔊 효과음이 켜졌습니다.', 'info');
-            });
-        }
+        if (state.settings.sound === false && !window.SoundFX.toggleMute()) window.SoundFX.toggleMute();
+        $('save-btn').onclick = () => { autoSave(); showToast('저장했습니다', 'success'); };
+        $('orders-list').addEventListener('click', e => { const btn = e.target.closest('[data-order]'); if (btn) claimOrder(Number(btn.dataset.order)); });
+        $('inventory-grid').addEventListener('click', e => { const slot = e.target.closest('[data-uid]'); if (slot) showItemModal(slot.dataset.uid); });
+        $('codex-grid').addEventListener('click', e => { const cell = e.target.closest('[data-i]'); if (cell) showCodexInfo(Number(cell.dataset.i)); });
+        $('auto-rune-target-tier').innerHTML = [...window.RUNES_DATABASE].slice(2).reverse().map(rune => `<option value="${rune.id}">${rune.name} 이상</option>`).join('');
 
         const hardResetBtn = document.getElementById('hard-reset-btn');
         if (hardResetBtn) {
@@ -2938,6 +2115,8 @@
                 if (targetId === 'tab-runes') renderRuneTargetSelector();
                 if (targetId === 'tab-expedition') renderDungeonsList();
                 if (targetId === 'tab-adventure') renderAdventureStageUI();
+                if (targetId === 'tab-orders') renderOrders();
+                updateUI();
             });
         });
 
@@ -2986,7 +2165,7 @@
         }
 
         // 보석 소켓 슬롯 및 가공소 이벤트 위임
-        const gemContainer = document.getElementById('gem-socket-container');
+        const gemContainer = $('tab-blacksmith');
         if (gemContainer) {
             gemContainer.addEventListener('click', (e) => {
                 const craftBtn = e.target.closest('.craft-gem-btn');
@@ -3042,19 +2221,30 @@
         if (giveupBtn) {
             giveupBtn.addEventListener('click', () => {
                 if (adventureBattleState && adventureBattleState.active) {
-                    endAdventureBattle(false, '🏳️ 전투에서 퇴각했습니다.');
+                    endAdventureBattle(false, '전투에서 퇴각했습니다.');
                 }
             });
         }
 
-        // 캔버스 클릭 공격
-        const advCanvas = document.getElementById('adventure-canvas');
-        if (advCanvas) {
-            advCanvas.addEventListener('mousedown', (e) => {
-                if (adventureBattleState && adventureBattleState.active) {
-                    performPlayerAttack();
-                }
-            });
+        // 터치 조작: 왼쪽 조이스틱, 오른쪽 버튼 (누르고 있으면 계속 공격)
+        const pad = $('stick'), knob = pad.firstElementChild;
+        const moveStick = e => {
+            const box = pad.getBoundingClientRect();
+            let x = (e.clientX - box.left - box.width / 2) / 44, y = (e.clientY - box.top - box.height / 2) / 44;
+            const len = Math.hypot(x, y);
+            if (len > 1) { x /= len; y /= len; }
+            stick.x = len < 0.2 ? 0 : x;
+            stick.y = len < 0.2 ? 0 : y;
+            knob.style.transform = `translate(${x * 34}px, ${y * 34}px)`;
+        };
+        const dropStick = () => { stick.x = stick.y = 0; knob.style.transform = ''; };
+        pad.addEventListener('pointerdown', e => { pad.setPointerCapture(e.pointerId); moveStick(e); });
+        pad.addEventListener('pointermove', e => { if (pad.hasPointerCapture(e.pointerId)) moveStick(e); });
+        pad.addEventListener('pointerup', dropStick);
+        pad.addEventListener('pointercancel', dropStick);
+        for (const [id, key] of [['act-attack', 'space'], ['act-dash', 'shift'], ['act-beam', 'e'], ['adventure-canvas', 'space']]) {
+            $(id).addEventListener('pointerdown', e => { playerKeys[key] = true; e.preventDefault(); });
+            for (const type of ['pointerup', 'pointercancel', 'pointerleave']) $(id).addEventListener(type, () => { playerKeys[key] = false; });
         }
 
         // 키보드 이벤트 (WASD + Space + Shift + E)
@@ -3077,11 +2267,8 @@
                 playerKeys.e = true;
             }
             if (e.code === 'Space') {
-                e.preventDefault(); // 스페이스바로 포커스된 버튼 재트리거 방지
                 playerKeys.space = true;
-                if (adventureBattleState && adventureBattleState.active) {
-                    performPlayerAttack();
-                }
+                if (adventureBattleState) performPlayerAttack();
             }
         });
 
@@ -3098,7 +2285,6 @@
                 playerKeys.e = false;
             }
             if (e.code === 'Space') {
-                e.preventDefault();
                 playerKeys.space = false;
             }
         });
@@ -3111,23 +2297,9 @@
             sortSelect.addEventListener('change', renderInventoryList);
         }
 
-        // 11. 고대 룬 로스터 목록 렌더링
-        const runeListContainer = document.getElementById('rune-collection-list');
-        if (runeListContainer) {
-            window.RUNES_DATABASE.forEach(r => {
-                const item = document.createElement('div');
-                item.className = 'upgrade-card';
-                item.style.borderColor = r.color;
-                item.innerHTML = `
-                    <div class="upg-info">
-                        <span class="upg-title" style="color:${r.color}">${r.name} (${r.prefix})</span>
-                        <span class="upg-desc">${r.desc}</span>
-                    </div>
-                    <span style="font-size:0.8rem; font-weight:800; color:#aaa;">${r.weight}% 확률</span>
-                `;
-                runeListContainer.appendChild(item);
-            });
-        }
+        // 11. 룬 목록
+        const runeTotal = window.RUNES_DATABASE.reduce((n, rune) => n + rune.weight, 0);
+        $('rune-collection-list').innerHTML = window.RUNES_DATABASE.map((rune, i) => `<div class="card-row">${sprite('ui', UI.rune + i)}<div class="grow"><b style="color:${rune.color}">${rune.name}</b><small>${rune.desc}</small></div><small>${(rune.weight / runeTotal * 100).toFixed(rune.weight < 0.1 ? 3 : 1)}%</small></div>`).join('');
 
         // 10초 주기 자동 저장
         setInterval(autoSave, 10000);
