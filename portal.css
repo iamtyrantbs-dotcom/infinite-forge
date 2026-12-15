@@ -1,0 +1,67 @@
+/* Infinite Forge: 3-Game Portal Switcher Tabs */
+
+.game-portal-nav {
+    position: fixed;
+    top: 60px;
+    right: 480px;
+    z-index: 2;
+    display: flex;
+    gap: 4px;
+    padding: 4px;
+    background: var(--panel);
+    box-shadow: var(--frame), 0 4px 0 rgba(10, 4, 8, 0.6);
+}
+
+.game-portal-tab {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    padding: 4px 8px;
+    background: var(--ink);
+    color: var(--sand);
+    border-bottom: 3px solid var(--ink);
+    font-family: Galmuri, 'Malgun Gothic', sans-serif;
+    font-size: 12px;
+    line-height: 16px;
+    font-weight: 700;
+    text-decoration: none;
+    white-space: nowrap;
+    cursor: pointer;
+    touch-action: manipulation;
+}
+
+.game-portal-tab:hover:not(.active) {
+    background: var(--panel2);
+    color: var(--cream);
+}
+
+.game-portal-tab.active {
+    background: #7a3426;
+    color: var(--cream);
+    border-bottom-color: var(--gold);
+    cursor: default;
+}
+
+.in-battle .game-portal-nav {
+    display: none;
+}
+
+@media (max-width: 1200px) and (min-width: 821px) {
+    .game-portal-nav {
+        right: 402px;
+    }
+}
+
+@media (max-width: 820px) {
+    .game-portal-nav {
+        top: 52px;
+        right: 8px;
+        padding: 3px;
+        gap: 3px;
+    }
+    .game-portal-tab {
+        padding: 4px 6px;
+        font-size: 11px;
+        line-height: 14px;
+    }
+}
