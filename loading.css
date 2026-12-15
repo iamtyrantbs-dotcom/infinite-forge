@@ -1,0 +1,139 @@
+/* Infinite Forge: Blacksmith Hammer & Heated Ingot Loading Screen */
+
+#game-loading-screen {
+    position: fixed;
+    inset: 0;
+    z-index: 50000;
+    background: #150b18;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    overflow: hidden;
+    cursor: pointer;
+    user-select: none;
+    -webkit-user-select: none;
+    transition: opacity 0.35s steps(6), visibility 0s 0.35s;
+}
+
+#game-loading-screen.is-leaving {
+    opacity: 0;
+    visibility: hidden;
+    pointer-events: none;
+}
+
+#loading-canvas {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    image-rendering: pixelated;
+    pointer-events: none;
+}
+
+.gls-content {
+    position: relative;
+    z-index: 2;
+    width: min(500px, calc(100vw - 32px));
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 16px;
+    padding-top: 132px;
+    pointer-events: none;
+}
+
+.gls-title-box {
+    min-height: 70px;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    text-align: center;
+    opacity: 0;
+    transform: scale(1.28) translateY(-10px);
+    transition: opacity 0.18s steps(3), transform 0.24s cubic-bezier(0.2, 1.4, 0.3, 1);
+}
+
+.gls-title-box.reveal {
+    opacity: 1;
+    transform: scale(1) translateY(0);
+}
+
+.gls-title {
+    margin: 0;
+    font-family: Galmuri, 'Malgun Gothic', sans-serif;
+    font-size: clamp(26px, 5.5vw, 44px);
+    line-height: 1.15;
+    font-weight: 700;
+    color: #fff1da;
+    text-shadow: 0 3px 0 #b5441c, 0 6px 0 #140a10, 0 0 24px rgba(255, 196, 94, 0.65);
+    white-space: nowrap;
+}
+
+.gls-subtitle {
+    font-family: Galmuri, 'Malgun Gothic', sans-serif;
+    font-size: 13px;
+    font-weight: 700;
+    color: #ffc45e;
+    text-shadow: 0 2px 0 #140a10;
+    letter-spacing: 3px;
+    opacity: 0;
+    transition: opacity 0.22s steps(4) 0.12s;
+}
+
+.gls-title-box.reveal .gls-subtitle {
+    opacity: 1;
+}
+
+.gls-bar-wrap {
+    width: 100%;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+}
+
+.gls-track-meta {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    font-family: Galmuri, 'Malgun Gothic', sans-serif;
+    font-size: 12px;
+    color: #d9b094;
+    text-shadow: 0 2px 0 #140a10;
+}
+
+.gls-track-meta b {
+    color: #ffc45e;
+}
+
+.gls-bar-frame {
+    position: relative;
+    height: 22px;
+    background: #140a10;
+    border: 2px solid #8a4c3c;
+    box-shadow: 0 4px 0 rgba(10, 4, 8, 0.85), inset 0 2px 0 #090407;
+    padding: 2px;
+}
+
+.gls-bar-fill {
+    height: 100%;
+    width: 0%;
+    background: linear-gradient(180deg, #ffe9a6 0%, #ff7a2e 45%, #8e2420 100%);
+    transition: width 0.12s steps(6);
+}
+
+.gls-bar-frame.hit {
+    border-color: #ffc45e;
+    box-shadow: 0 4px 0 rgba(10, 4, 8, 0.85), 0 0 14px rgba(255, 122, 46, 0.6);
+}
+
+.gls-skip-hint {
+    margin-top: 4px;
+    font-family: Galmuri, 'Malgun Gothic', sans-serif;
+    font-size: 11px;
+    color: #d9b094;
+    opacity: 0.75;
+    text-shadow: 0 2px 0 #140a10;
+}

@@ -6,8 +6,30 @@
     <title>Infinite Forge: 전설의 대장간</title>
     <link rel="icon" href="pixel/anvil.png">
     <link rel="stylesheet" href="pixel.css">
+    <link rel="stylesheet" href="tutorial.css">
+    <link rel="stylesheet" href="loading.css">
 </head>
 <body>
+    <div id="game-loading-screen" aria-label="게임 로딩 중">
+        <canvas id="loading-canvas"></canvas>
+        <div class="gls-content">
+            <div id="gls-title-box" class="gls-title-box">
+                <h1 id="gls-title" class="gls-title">INFINITE FORGE</h1>
+                <div class="gls-subtitle">전설의 대장간</div>
+            </div>
+            <div class="gls-bar-wrap">
+                <div class="gls-track-meta">
+                    <span id="gls-status">화덕에 불을 지피는 중...</span>
+                    <b id="gls-pct">0%</b>
+                </div>
+                <div id="gls-bar-frame" class="gls-bar-frame">
+                    <div id="gls-bar-fill" class="gls-bar-fill"></div>
+                </div>
+            </div>
+            <div class="gls-skip-hint">화면을 클릭하면 바로 시작합니다</div>
+        </div>
+    </div>
+
     <div id="toast-container" aria-live="polite"></div>
 
     <div class="game">
@@ -24,6 +46,7 @@
                     <label><input type="checkbox" id="set-sound">효과음</label>
                     <label><input type="checkbox" id="set-toast">제련 알림</label>
                     <label><input type="checkbox" id="set-cutscene">완성 연출</label>
+                    <button id="tutorial-replay-btn">튜토리얼 다시 보기</button>
                     <button id="save-btn">저장</button>
                     <button id="hard-reset-btn" class="danger">전체 초기화</button>
                 </div>
@@ -160,10 +183,60 @@
         <small>화면을 누르면 넘어갑니다</small>
     </div>
 
+    <svg id="tutorial-spotlight-svg" class="tut-spotlight-svg" style="display: none;" xmlns="http://www.w3.org/2000/svg">
+        <defs>
+            <mask id="tut-spotlight-mask">
+                <rect x="0" y="0" width="100%" height="100%" fill="white" />
+                <rect id="tut-mask-hole" x="0" y="0" width="0" height="0" rx="0" ry="0" fill="black" />
+            </mask>
+        </defs>
+        <rect x="0" y="0" width="100%" height="100%" fill="rgba(10, 4, 8, 0.78)" mask="url(#tut-spotlight-mask)" />
+    </svg>
+    <div id="tut-spotlight-frame" class="tut-spotlight-frame" style="display: none;"></div>
+    <div id="tut-floating-arrow" class="tut-floating-arrow" style="display: none;">
+        <span class="tut-arrow-icon">👇</span>
+        <div class="tut-arrow-ripple"></div>
+    </div>
+    <div id="tutorial-overlay" class="tut-overlay-wrapper" style="display: none;">
+        <div id="tutorial-card" class="tut-hud-card">
+            <div class="tut-card-header">
+                <div class="tut-character-badge">
+                    <div id="tut-step-icon" class="tut-character-avatar">🔨</div>
+                    <div>
+                        <div class="tut-hud-tag">FORGE AI GUIDE</div>
+                        <h3 id="tut-title" class="tut-hud-title">1. 모루 두드리기 &amp; 무기 단조</h3>
+                    </div>
+                </div>
+                <div class="tut-progress-badge">
+                    <span id="tut-step-badge">1 / 7</span>
+                </div>
+            </div>
+            <div class="tut-progress-track">
+                <div id="tut-progress-fill" class="tut-progress-fill" style="width: 14%;"></div>
+            </div>
+            <div class="tut-card-body">
+                <p id="tut-desc" class="tut-dialog-text"></p>
+                <div id="tut-target-hint" class="tut-action-callout">
+                    <span class="tut-pulse-dot"></span>
+                    <span id="tut-hint-text"></span>
+                </div>
+            </div>
+            <div class="tut-card-footer">
+                <button id="tut-skip-btn" class="tut-btn-secondary" title="언제든 설정에서 다시 볼 수 있습니다">스킵</button>
+                <div class="tut-footer-nav">
+                    <button id="tut-prev-btn" class="tut-btn-secondary" style="display: none;">◀ 이전</button>
+                    <button id="tut-next-btn" class="tut-btn-primary"><span>다음</span> <span class="tut-btn-arrow">▶</span></button>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <script src="loading.js"></script>
     <script src="js/database.js"></script>
     <script src="js/stages.js"></script>
     <script src="js/audio.js"></script>
     <script src="pixel.js"></script>
     <script src="game.js"></script>
+    <script src="tutorial.js"></script>
 </body>
 </html>

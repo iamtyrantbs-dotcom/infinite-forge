@@ -1,0 +1,280 @@
+/* Infinite Forge: Spotlight & Interactive Tutorial Styles (Pixel Theme) */
+
+.tut-spotlight-svg {
+    display: none;
+    position: fixed;
+    inset: 0;
+    width: 100vw;
+    height: 100vh;
+    z-index: 40;
+    pointer-events: none;
+}
+
+.tut-spotlight-frame {
+    position: fixed;
+    border: 2px dashed var(--gold);
+    z-index: 41;
+    pointer-events: none;
+    transition: left 0.25s ease, top 0.25s ease, width 0.25s ease, height 0.25s ease;
+    animation: tutFramePulse 1.4s infinite alternate steps(6);
+}
+
+@keyframes tutFramePulse {
+    0% {
+        border-color: var(--gold);
+        box-shadow: 0 0 0 2px rgba(255, 196, 94, 0.25);
+    }
+    100% {
+        border-color: var(--hot);
+        box-shadow: 0 0 0 4px rgba(255, 122, 46, 0.35);
+    }
+}
+
+.tut-floating-arrow {
+    position: fixed;
+    z-index: 42;
+    pointer-events: none;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    transition: left 0.25s ease, top 0.25s ease;
+    animation: tutArrowBounce 0.9s infinite steps(6);
+}
+
+.tut-arrow-icon {
+    font-size: 28px;
+    line-height: 1;
+    text-shadow: var(--outline);
+}
+
+.tut-arrow-ripple {
+    width: 18px;
+    height: 4px;
+    background: var(--gold);
+    margin-top: 2px;
+    animation: tutRipple 0.9s infinite steps(4);
+}
+
+@keyframes tutArrowBounce {
+    0%, 100% { transform: translateY(0); }
+    50% { transform: translateY(-8px); }
+}
+
+@keyframes tutRipple {
+    0% { opacity: 0.9; transform: scaleX(0.6); }
+    100% { opacity: 0; transform: scaleX(1.6); }
+}
+
+.tut-overlay-wrapper {
+    position: fixed;
+    inset: 0;
+    z-index: 45;
+    pointer-events: none;
+}
+
+.tut-hud-card {
+    position: fixed;
+    pointer-events: auto;
+    background: var(--panel);
+    box-shadow: var(--frame), 0 8px 0 rgba(10, 4, 8, 0.78);
+    width: 410px;
+    max-width: calc(100vw - 20px);
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    padding: 14px 16px;
+    color: var(--cream);
+    z-index: 46;
+    transition: left 0.25s ease, top 0.25s ease;
+}
+
+.tut-card-header {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 10px;
+}
+
+.tut-character-badge {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    min-width: 0;
+}
+
+.tut-character-avatar {
+    width: 40px;
+    height: 40px;
+    flex: none;
+    background: var(--ink);
+    border: 2px solid var(--line);
+    display: flex;
+    justify-content: center;
+    align-items: center;
+    font-size: 20px;
+}
+
+.tut-hud-tag {
+    font-size: 11px;
+    font-weight: 700;
+    color: var(--cy);
+    letter-spacing: 0.5px;
+}
+
+.tut-hud-title {
+    margin: 0;
+    font-size: 15px;
+    line-height: 20px;
+    font-weight: 700;
+    color: var(--cream);
+    word-break: keep-all;
+}
+
+.tut-progress-badge {
+    flex: none;
+    font-size: 12px;
+    font-weight: 700;
+    padding: 2px 8px;
+    background: var(--ink);
+    border: 2px solid var(--line);
+    color: var(--gold);
+}
+
+.tut-progress-track {
+    width: 100%;
+    height: 8px;
+    background: var(--ink);
+    border: 2px solid var(--line);
+    overflow: hidden;
+}
+
+.tut-progress-fill {
+    height: 100%;
+    background: var(--gold);
+    transition: width 0.25s ease;
+}
+
+.tut-card-body {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+}
+
+.tut-dialog-text {
+    margin: 0;
+    font-size: 12px;
+    line-height: 19px;
+    color: var(--sand);
+    word-break: keep-all;
+}
+
+.tut-action-callout {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    background: var(--ink);
+    border: 2px solid var(--line);
+    padding: 8px 10px;
+    font-size: 12px;
+    line-height: 17px;
+    color: var(--gold);
+    font-weight: 700;
+    word-break: keep-all;
+}
+
+.tut-action-callout.done {
+    border-color: var(--ok);
+    color: var(--ok);
+}
+
+.tut-pulse-dot {
+    flex: none;
+    width: 8px;
+    height: 8px;
+    background: var(--hot);
+    animation: tutDotPulse 1s infinite steps(4);
+}
+
+.tut-action-callout.done .tut-pulse-dot {
+    background: var(--ok);
+}
+
+@keyframes tutDotPulse {
+    0%, 100% { opacity: 0.45; }
+    50% { opacity: 1; }
+}
+
+.tut-card-footer {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 8px;
+    padding-top: 8px;
+    border-top: 2px solid var(--ink);
+}
+
+.tut-footer-nav {
+    display: flex;
+    gap: 8px;
+}
+
+.tut-btn-primary {
+    background: var(--gold);
+    color: #4a1a12;
+    border: 2px solid #fff0c0;
+    border-bottom: 4px solid #b5601c;
+    font-weight: 700;
+    font-size: 12px;
+    padding: 5px 14px;
+    min-height: 32px;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+}
+
+.tut-btn-primary:hover:not(:disabled) {
+    background: #ffd98a;
+    border-color: #fff0c0 #fff0c0 #b5601c;
+}
+
+.tut-btn-secondary {
+    background: var(--panel2);
+    color: var(--sand);
+    border: 2px solid var(--line);
+    border-bottom-width: 4px;
+    font-size: 12px;
+    font-weight: 700;
+    padding: 5px 12px;
+    min-height: 32px;
+}
+
+.tut-btn-secondary:hover:not(:disabled) {
+    color: var(--cream);
+    border-color: var(--line2);
+}
+
+.tutorial-interactive-target {
+    position: relative;
+}
+
+@media (max-width: 820px) {
+    .tut-hud-card {
+        width: calc(100vw - 16px);
+        max-width: none;
+        padding: 10px 12px;
+        gap: 8px;
+    }
+    .tut-character-avatar {
+        width: 34px;
+        height: 34px;
+        font-size: 18px;
+    }
+    .tut-hud-title {
+        font-size: 13px;
+        line-height: 18px;
+    }
+    .tut-dialog-text {
+        font-size: 12px;
+        line-height: 17px;
+    }
+}
