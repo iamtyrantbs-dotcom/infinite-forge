@@ -562,6 +562,7 @@ const UPGRADES_DATABASE = [
         desc: '모든 장비의 최종 공격력을 레벨당 영구 +6% 증폭시킵니다.',
         baseCost: 65000,
         costMul: 1.6,
+        post50CostMul: 1.025,
         maxLevel: 500,
         effect: (lvl) => 1 + (lvl * 0.06)
     },
@@ -626,6 +627,7 @@ const UPGRADES_DATABASE = [
         desc: '모든 무기 공격력, 분해 골드 수익, 원정대 파시브 골드 수입이 레벨당 +8% 영구 복합 증폭됩니다.',
         baseCost: 10000000,
         costMul: 1.8,
+        post50CostMul: 1.025,
         maxLevel: 500,
         effect: (lvl) => 1 + (lvl * 0.08)
     }

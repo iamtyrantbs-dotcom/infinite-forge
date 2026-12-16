@@ -383,6 +383,12 @@
     // 원정대: 단계마다 수입이 늘고, 10단계마다 두 배가 된다
     const dungeonYield = level => level * Math.pow(2, Math.floor(level / 10));
     const dungeonCost = (def, level) => level === 0 ? def.cost : def.cost * 2.5 * Math.pow(1.45, level - 1);
+    const upgradeCost = (def, level) => {
+        if (def.post50CostMul && level >= 50) {
+            return Math.floor(def.baseCost * Math.pow(def.costMul, 49) * Math.pow(def.post50CostMul, level - 49));
+        }
+        return Math.floor(def.baseCost * Math.pow(def.costMul, level));
+    };
     function getPassiveIncome() {
         let gold = 0;
         let ore = 0;
@@ -1190,7 +1196,7 @@
             return;
         }
 
-        const cost = Math.floor(def.baseCost * Math.pow(def.costMul, currentLvl));
+        const cost = upgradeCost(def, currentLvl);
         if (state.gold < cost) {
             showToast(`골드가 부족합니다! (${formatNumber(cost)} 골드 필요)`, 'warning');
             return;
@@ -1882,7 +1888,7 @@
 
     function updateUpgradeButtonsState() {
         window.UPGRADES_DATABASE.forEach((def, i) => {
-            const level = state.upgrades[def.id] || 0, cost = Math.floor(def.baseCost * Math.pow(def.costMul, level)), isMax = level >= def.maxLevel, btn = $(`upg-btn-${def.id}`);
+            const level = state.upgrades[def.id] || 0, cost = upgradeCost(def, level), isMax = level >= def.maxLevel, btn = $(`upg-btn-${def.id}`);
             if (!btn) {
                 if (state.gold >= def.baseCost * 0.5 && i <= Number($('upgrades-list').dataset.reach) + 2) renderUpgradesList();
                 return;
