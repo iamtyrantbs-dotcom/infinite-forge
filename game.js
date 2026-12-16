@@ -2122,6 +2122,7 @@
                 if (targetId === 'tab-expedition') renderDungeonsList();
                 if (targetId === 'tab-adventure') renderAdventureStageUI();
                 if (targetId === 'tab-orders') renderOrders();
+                if (targetId === 'tab-ranking') { syncRankings(true); }
                 updateUI();
             });
         });
@@ -2154,6 +2155,7 @@
 
         // 9-3. 최초 업그레이드, 인벤토리, 도감, 던전 UI 빌드
         renderUpgradesList();
+        initRankingSystem();
         renderBlacksmithSelector();
         renderInventoryList();
         renderCodexList();
@@ -2306,6 +2308,101 @@
         // 11. 룬 목록
         const runeTotal = window.RUNES_DATABASE.reduce((n, rune) => n + rune.weight, 0);
         $('rune-collection-list').innerHTML = window.RUNES_DATABASE.map((rune, i) => `<div class="card-row">${sprite('ui', UI.rune + i)}<div class="grow"><b style="color:${rune.color}">${rune.name}</b><small>${rune.desc}</small></div><small>${(rune.weight / runeTotal * 100).toFixed(rune.weight < 0.1 ? 3 : 1)}%</small></div>`).join('');
+
+        // 12. 랭킹 시스템
+        const RANK_ID_KEY = 'infiniteForge_playerId';
+        const RANK_NAME_KEY = 'infiniteForge_nickname';
+        let lastRankSync = 0;
+
+        function getPlayerId() {
+            let id = localStorage.getItem(RANK_ID_KEY);
+            if (!id) {
+                id = 'forge_' + Math.random().toString(36).slice(2, 10) + Date.now().toString(36);
+                localStorage.setItem(RANK_ID_KEY, id);
+            }
+            return id;
+        }
+
+        function getBestWeaponRecord() {
+            let best = getEquippedWeapon();
+            for (const item of state.inventory) {
+                if (!best || (item.power || 0) > (best.power || 0)) best = item;
+            }
+            if (!best) return { bestPower: 0, weaponName: '없음' };
+            const def = weaponDef(best.id);
+            const name = def ? `${def.name}${best.enhancement ? ` +${best.enhancement}` : ''}` : '무기';
+            return { bestPower: Math.floor(best.power || 0), weaponName: name };
+        }
+
+        function renderRankingsList(list) {
+            const box = $('ranking-list');
+            if (!box) return;
+            if (!Array.isArray(list) || !list.length) {
+                box.innerHTML = '<div class="empty">등록된 랭킹 기록이 없습니다.</div>';
+                return;
+            }
+            const myId = getPlayerId();
+            const sortBy = ($('rank-sort-select') && $('rank-sort-select').value) || 'bestPower';
+            box.innerHTML = list.map((r, i) => {
+                const isMe = r.playerId === myId;
+                const val = sortBy === 'gold' ? `${formatNumber(r.gold || 0)} 골드` : `공격력 ${formatNumber(r.bestPower || 0)}`;
+                const sub = sortBy === 'gold' ? `최고 무기: ${r.weaponName || '없음'}` : `${r.weaponName || '없음'} · ${formatNumber(r.gold || 0)} 골드`;
+                return `<div class="card-row"${isMe ? ' style="box-shadow:inset 0 0 0 2px var(--gold)"' : ''}><b>#${i + 1}</b><div class="grow"><b>${String(r.nickname || '익명').replace(/[<>&]/g, '')}</b><small>${sub}</small></div><b>${val}</b></div>`;
+            }).join('');
+        }
+
+        async function fetchRankings() {
+            if (window.location.protocol === 'file:') return;
+            const sortBy = ($('rank-sort-select') && $('rank-sort-select').value) || 'bestPower';
+            try {
+                const res = await fetch(`/api/rankings?sort=${encodeURIComponent(sortBy)}`);
+                if (res.ok) renderRankingsList(await res.json());
+            } catch { /* offline */ }
+        }
+
+        async function syncRankings(force = false) {
+            if (window.location.protocol === 'file:') {
+                const box = $('ranking-list');
+                if (box) box.innerHTML = '<div class="empty">로컬 파일(file://)에서는 랭킹 서버에 연결할 수 없습니다.</div>';
+                return;
+            }
+            const now = Date.now();
+            if (!force && now - lastRankSync < 15000) return;
+            lastRankSync = now;
+            const input = $('rank-nickname-input');
+            const nickname = ((input && input.value) || localStorage.getItem(RANK_NAME_KEY) || '대장장이').trim().slice(0, 16) || '대장장이';
+            localStorage.setItem(RANK_NAME_KEY, nickname);
+            if (input && !input.value) input.value = nickname;
+            const { bestPower, weaponName } = getBestWeaponRecord();
+            const sortBy = ($('rank-sort-select') && $('rank-sort-select').value) || 'bestPower';
+            try {
+                const res = await fetch('/api/rankings', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ playerId: getPlayerId(), nickname, bestPower, gold: Math.floor(state.gold || 0), weaponName, sort: sortBy })
+                });
+                if (res.ok) {
+                    const data = await res.json();
+                    if (data.rankings) renderRankingsList(data.rankings);
+                } else {
+                    await fetchRankings();
+                }
+            } catch {
+                await fetchRankings();
+            }
+        }
+
+        function initRankingSystem() {
+            const input = $('rank-nickname-input');
+            if (input) input.value = localStorage.getItem(RANK_NAME_KEY) || '대장장이';
+            const saveBtn = $('rank-save-btn');
+            if (saveBtn) saveBtn.addEventListener('click', () => { syncRankings(true); showToast('랭킹 기록을 갱신했습니다.', 'success'); });
+            const refreshBtn = $('rank-refresh-btn');
+            if (refreshBtn) refreshBtn.addEventListener('click', fetchRankings);
+            const sortSel = $('rank-sort-select');
+            if (sortSel) sortSel.addEventListener('change', fetchRankings);
+            setInterval(() => syncRankings(false), 20000);
+        }
 
         // 10초 주기 자동 저장
         setInterval(autoSave, 10000);
